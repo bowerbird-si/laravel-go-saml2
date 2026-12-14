@@ -67,6 +67,8 @@ type Config struct {
 	AllowUnsolicitedResponses bool
 	// AllowInsecureHTTP permits plain http:// non-loopback endpoints (SAML2_ALLOW_INSECURE_HTTP, default false).
 	AllowInsecureHTTP bool
+	// StrictRelayStateLimit enforces the SAML 2.0 Bindings 80-byte RelayState cap (SAML2_STRICT_RELAY_STATE_LIMIT, default false).
+	StrictRelayStateLimit bool
 	// ClockSkew is the allowed clock skew (SAML2_CLOCK_SKEW_SECONDS, default 180s, max 600s).
 	ClockSkew time.Duration
 
@@ -202,6 +204,7 @@ func (c Config) ToClientConfig() (saml2.ClientConfig, error) {
 	sec.SignMetadata = c.SignMetadata
 	sec.AllowUnsolicitedResponses = c.AllowUnsolicitedResponses
 	sec.AllowInsecureHTTPEndpoints = c.AllowInsecureHTTP
+	sec.StrictRelayStateLimit = c.StrictRelayStateLimit
 	sec.ClockSkew = c.ClockSkew
 	sec.RequestedAuthnContext = parseAuthnContext(c.IDPAuthnContext)
 	if sp.PrivateKey != nil {
@@ -240,6 +243,7 @@ func (c Config) HasPartialConfig() bool {
 		c.SignMetadata ||
 		c.AllowUnsolicitedResponses ||
 		c.AllowInsecureHTTP ||
+		c.StrictRelayStateLimit ||
 		!c.WantAssertionsSigned ||
 		!c.WantLogoutRequestsSigned ||
 		!c.WantLogoutResponsesSigned ||
@@ -385,6 +389,7 @@ func (c *Config) readFrom(env *config.Env) error {
 		{"SAML2_SIGN_METADATA", &c.SignMetadata},
 		{"SAML2_ALLOW_UNSOLICITED_RESPONSES", &c.AllowUnsolicitedResponses},
 		{"SAML2_ALLOW_INSECURE_HTTP", &c.AllowInsecureHTTP},
+		{"SAML2_STRICT_RELAY_STATE_LIMIT", &c.StrictRelayStateLimit},
 		{"SAML2_USER_TO_GROUPS", &c.UserToGroups},
 		{"SAML2_REMOVE_FROM_GROUPS", &c.RemoveFromGroups},
 	} {

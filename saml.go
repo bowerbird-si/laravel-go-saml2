@@ -287,6 +287,9 @@ type SecurityConfig struct {
 	AllowInsecureHTTPEndpoints bool
 	// AllowRepeatAttributeName merges repeated Attribute/@Name or FriendlyName elements (default false: reject).
 	AllowRepeatAttributeName bool
+	// StrictRelayStateLimit enforces the SAML 2.0 Bindings §§3.4.3/3.5.3 80-byte RelayState cap
+	// (MaxBindingRelayStateBytes) on outbound and inbound messages (default false: MaxRelayStateBytes = 2048).
+	StrictRelayStateLimit bool
 }
 
 // DefaultSecurityConfig returns fail-closed SAML 2.0 security defaults.
@@ -973,6 +976,19 @@ func (c *Client) Config() ClientConfig {
 	return c.config.clone()
 }
 
+func (c *Client) relayStateLimit() int {
+	if c != nil && c.config.Security.StrictRelayStateLimit {
+		return MaxBindingRelayStateBytes
+	}
+	return MaxRelayStateBytes
+}
+
+// ValidateRelayState validates relayState against allowedOrigins using the client's configured
+// RelayState byte cap (MaxBindingRelayStateBytes when StrictRelayStateLimit is true, otherwise MaxRelayStateBytes).
+func (c *Client) ValidateRelayState(relayState string, allowedOrigins []string) (string, error) {
+	return ValidateRelayStateWithLimit(relayState, allowedOrigins, c.relayStateLimit())
+}
+
 // BuildSPMetadata generates local SP metadata XML (<md:EntityDescriptor>).
 //
 // PHP equivalent: Slides\Saml2\Auth::getMetadata() / OneLogin\Saml2\Settings::getSPMetadata().
@@ -1085,6 +1101,10 @@ func (c *Client) BuildAuthnRequest(opts AuthnRequestOptions) (AuthnRequestResult
 	if c.config.Security.AuthnRequestsSigned {
 		redirectKey = c.config.SP.PrivateKey
 		redirectAlg = c.config.Security.SignatureAlgorithm
+	}
+
+	if opts.RelayState != "" && len(opts.RelayState) > c.relayStateLimit() {
+		return AuthnRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
 	}
 
 	var rsPtr *string
@@ -1592,6 +1612,10 @@ func (c *Client) BuildLogoutRequest(opts LogoutRequestOptions) (LogoutRequestRes
 		sigAlg = c.config.Security.SignatureAlgorithm
 	}
 
+	if opts.RelayState != "" && len(opts.RelayState) > c.relayStateLimit() {
+		return LogoutRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	}
+
 	var rsPtr *string
 	if opts.RelayState != "" {
 		rs := opts.RelayState
@@ -1677,6 +1701,10 @@ func (c *Client) BuildLogoutResponseAt(inResponseTo, relayState, statusCode, res
 		sigAlg = c.config.Security.SignatureAlgorithm
 	}
 
+	if relayState != "" && len(relayState) > c.relayStateLimit() {
+		return LogoutResponseResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	}
+
 	var rsPtr *string
 	if relayState != "" {
 		rs := relayState
@@ -1700,7 +1728,7 @@ func (c *Client) ProcessLogoutRequestRedirect(rawQuery string) (*ParsedLogoutReq
 // ProcessLogoutRequestRedirectAt verifies and parses an incoming HTTP-Redirect <samlp:LogoutRequest>
 // at an explicit Unix timestamp.
 func (c *Client) ProcessLogoutRequestRedirectAt(rawQuery string, nowUnixSecs int64) (*ParsedLogoutRequest, error) {
-	params, err := ParseAndVerifyRedirectQuery(
+	params, err := parseAndVerifyRedirectQuery(
 		rawQuery,
 		"SAMLRequest",
 		c.config.Security.WantLogoutRequestsSigned,
@@ -1708,6 +1736,7 @@ func (c *Client) ProcessLogoutRequestRedirectAt(rawQuery string, nowUnixSecs int
 		c.config.Security.AllowedSignatureAlgorithms,
 		c.config.Security.MaxPayloadBytes,
 		c.config.Security.MaxInflatedBytes,
+		c.relayStateLimit(),
 	)
 	if err != nil {
 		return nil, err
@@ -1840,7 +1869,7 @@ func (c *Client) ProcessLogoutResponseRedirectAt(rawQuery, expectedInResponseTo 
 		return nil, newError(ErrInvalidInResponseTo, "expectedInResponseTo is required for SP-initiated LogoutResponse correlation")
 	}
 
-	params, err := ParseAndVerifyRedirectQuery(
+	params, err := parseAndVerifyRedirectQuery(
 		rawQuery,
 		"SAMLResponse",
 		c.config.Security.WantLogoutResponsesSigned,
@@ -1848,6 +1877,7 @@ func (c *Client) ProcessLogoutResponseRedirectAt(rawQuery, expectedInResponseTo 
 		c.config.Security.AllowedSignatureAlgorithms,
 		c.config.Security.MaxPayloadBytes,
 		c.config.Security.MaxInflatedBytes,
+		c.relayStateLimit(),
 	)
 	if err != nil {
 		return nil, err

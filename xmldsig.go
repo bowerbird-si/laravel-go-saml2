@@ -408,24 +408,25 @@ func SignEnvelopedXML(rawXML string, signingKey *SigningKey, certificate *X509Ce
 
 	// Insertion point: immediately after a direct <saml:Issuer>...</saml:Issuer> (SAML assertion
 	// namespace required), or right after the root start tag.
+	src := doc.RawInput
 	for _, child := range root.Children {
 		if child.Kind == XMLNodeElement && child.Namespace == NSSAML && child.Local == "Issuer" {
 			offset := child.EndOffset
-			return rawXML[:offset] + signatureBlock + rawXML[offset:], nil
+			return src[:offset] + signatureBlock + src[offset:], nil
 		}
 	}
 
-	relEnd, selfClosing, err := scanStartTagEnd(rawXML[root.StartOffset:root.EndOffset])
+	relEnd, selfClosing, err := scanStartTagEnd(src[root.StartOffset:root.EndOffset])
 	if err != nil {
 		return "", newError(ErrSigningFailed, "malformed root element opening tag")
 	}
 	tagEnd := root.StartOffset + relEnd
 	if selfClosing {
-		beforeClose := strings.TrimRight(rawXML[:tagEnd-1], " \t\r\n")
+		beforeClose := strings.TrimRight(src[:tagEnd-1], " \t\r\n")
 		slash := len(beforeClose) - 1
-		return rawXML[:slash] + ">" + signatureBlock + "</" + root.QName() + ">" + rawXML[tagEnd:], nil
+		return src[:slash] + ">" + signatureBlock + "</" + root.QName() + ">" + src[tagEnd:], nil
 	}
-	return rawXML[:tagEnd] + signatureBlock + rawXML[tagEnd:], nil
+	return src[:tagEnd] + signatureBlock + src[tagEnd:], nil
 }
 
 func extractInclusivePrefixList(node *XMLNode) ([]string, error) {

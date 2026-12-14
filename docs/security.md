@@ -51,22 +51,26 @@ When interoperating with existing [`github.com/crewjam/saml`](https://github.com
 callers, `Client.CrewjamServiceProvider()` configures `*crewjamsaml.ServiceProvider` with:
 
 - `RejectSHA1Signatures: true`, `RejectUnknownConditions: true`, and `RejectExpiredIDPMetadata: true`.
-- `IDPMetadata` synthesized from the pinned `IDPConfig.Certificates` (ignoring incoming
-  `<ds:KeyInfo>`).
+- An inert expired sentinel `IDPCertificate` (with omitted signing `KeyDescriptors` in synthetic
+  `IDPMetadata`) so `crewjam/saml`'s own detached verifiers (`HTTP-POST-SimpleSign` and
+  `HTTP-Redirect`) can never verify any message and bypass `StrictSignatureVerifier`.
 - `ReplayCache` wired through an adapter to `ClientConfig.ReplayCache` when configured.
 - `StrictSignatureVerifier` wired as `ServiceProvider.SignedElementVerifier`, routing signature
-  verification through `laravel-go-saml2`'s single-pass strict XML parser, Exclusive C14N,
-  pinned algorithm/key checks, XSW single-direct-`<Assertion>` invariant, and assertion-signature
-  enforcement (`WantAssertionsSigned`).
+  verification exclusively through `laravel-go-saml2`'s single-pass strict XML parser, Exclusive
+  C14N, pinned algorithm/key checks, IdP `MetadataValidUntil` expiry enforcement, XSW
+  single-direct-`<Assertion>` invariant, and assertion-signature enforcement (`WantAssertionsSigned`).
+- `Client.ParseCrewjamHTTPResponse` / `ParseCrewjamHTTPResponseWithOptions` /
+  `ParseCrewjamXMLResponse` enforce `MaxPayloadBytes` before form or XML parsing, run strict
+  full-document XML and XSW checks before `etree` allocation, and reject `HTTP-POST-SimpleSign`
+  by default unless explicitly enabled via `CrewjamResponseOptions.AllowSimpleSign` (verified
+  solely against pinned certificates and `AllowedSignatureAlgorithms`).
 - Fail-closed policy check: `CrewjamServiceProvider()` returns `saml2.ErrConfiguration` if
   `WantMessagesSigned` is `true`, because `crewjam/saml` accepts assertion-only signatures when
   the outer Response is unsigned.
 
-For `WantMessagesSigned`, strict HTTP-POST-SimpleSign rejection, pre-parse request-body limits,
-per-client clock skew, strict XML 1.0 §2.3 whitespace validation on `<saml:Conditions>`, and exact
-`Assertion.ReplayCacheUntil` computation, use `saml2.Client` or `laravelsaml2.Auth` directly. When
-calling `crewjam/saml`'s HTTP `ParseResponse`, wrap `r.Body` with `http.MaxBytesReader` and reject
-requests carrying a `Signature` form field (POST-SimpleSign).
+For `WantMessagesSigned`, per-client clock skew, strict XML 1.0 §2.3 whitespace validation on
+`<saml:Conditions>`, and exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or
+`laravelsaml2.Auth` directly.
 
 ## Protocol checks
 

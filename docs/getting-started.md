@@ -74,6 +74,7 @@ SAML2_IDP_x509="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
 | `SAML2_SIGN_METADATA` | — | `false` | Sign generated SP metadata XML. |
 | `SAML2_ALLOW_UNSOLICITED_RESPONSES` | — | `false` | Allow IdP-initiated responses without an `InResponseTo` match. |
 | `SAML2_ALLOW_INSECURE_HTTP` | — | `false` | Dev-only opt-in for non-loopback `http://` endpoints. |
+| `SAML2_STRICT_RELAY_STATE_LIMIT` | — | `false` | Enforce the SAML 2.0 Bindings 80-byte `RelayState` cap (default 2,048 bytes). |
 | `SAML2_CLOCK_SKEW_SECONDS` | — | `180` | Allowed clock skew in seconds (hard ceiling `600`). |
 | `SAML2_EMAIL_ATTRIBUTE` | — | `"email"` | Assertion attribute carrying the user's email. |
 | `SAML2_DISPLAY_NAME_ATTRIBUTES` | — | `"username"` | `\|`-separated attributes joined into display name (e.g. `givenName\|sn`). |

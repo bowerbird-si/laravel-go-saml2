@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Security
+
+- Hardened the `github.com/crewjam/saml` interop path (`crewjam.go`): `CrewjamServiceProvider()` now installs an inert expired sentinel `IDPCertificate` (omitting `KeyDescriptors` from synthetic `IDPMetadata`) so `crewjam/saml`'s own detached verifiers (`HTTP-POST-SimpleSign` and `HTTP-Redirect`) can never verify a message and skip `StrictSignatureVerifier`, and `StrictSignatureVerifier` enforces `IDPConfig.MetadataValidUntil`. Added `Client.ParseCrewjamHTTPResponse`, `Client.ParseCrewjamHTTPResponseWithOptions`, `Client.ParseCrewjamXMLResponse`, and `Client.ParseCrewjamXMLResponseWithOptions` to enforce `MaxPayloadBytes` before form or XML parsing, run full-document strict XML and XSW checks before `etree` allocation, and reject `HTTP-POST-SimpleSign` unless explicitly enabled via `CrewjamResponseOptions.AllowSimpleSign` (verified solely against pinned IdP certificates and `AllowedSignatureAlgorithms`).
+- Added XML 1.0 §2.11 end-of-line normalization (`\r\n` / `\r` -> `\n` across the document including comments) and §3.3.3 lexical attribute-value whitespace normalization (literal `\t`/`\n` -> `0x20` while preserving `&#x9;`/`&#xA;`/`&#xD;`) in `ParseStrictXML`, verified against a PHP / libxml2 C14N differential test suite (`TestXML10LexicalNormalizationDifferential`).
+- Added opt-in SAML 2.0 Bindings §§3.4.3 / 3.5.3 80-byte `RelayState` enforcement (`MaxBindingRelayStateBytes`, `ValidateRelayStateWithLimit`, `Client.ValidateRelayState`, `SecurityConfig.StrictRelayStateLimit`, and `SAML2_STRICT_RELAY_STATE_LIMIT`).
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

@@ -328,4 +328,43 @@ func TestPartialAndBookStackAutoloadConfigFailClosed(t *testing.T) {
 	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
 		t.Errorf("expected ErrConfiguration for standalone SAML2_SIGN_METADATA=true, got %v", err)
 	}
+
+	// Standalone SAML2_STRICT_RELAY_STATE_LIMIT=true also fails closed as partial config.
+	if _, err := bootApp(t, map[string]string{
+		"SAML2_STRICT_RELAY_STATE_LIMIT": "true",
+	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration for standalone SAML2_STRICT_RELAY_STATE_LIMIT=true, got %v", err)
+	}
+}
+
+func TestStrictRelayStateLimitThroughLaravelAdapter(t *testing.T) {
+	f := loadFirstResponseFixture(t)
+	c := f.Cases[0]
+
+	ctx := appContext(t, map[string]string{
+		"SAML2_SP_ENTITY_ID":             c.Expected.SPEntityID,
+		"SAML2_SP_ACS_URL":               c.Expected.SPACSURL,
+		"SAML2_IDP_ENTITY_ID":            c.Expected.IDPEntityID,
+		"SAML2_IDP_SSO_URL":              "https://idp.example.com/sso",
+		"SAML2_IDP_CERTS":                c.Expected.IDPCertPEM,
+		"SAML2_STRICT_RELAY_STATE_LIMIT": "true",
+	}, laravelsaml2.New())
+
+	auth, err := laravelsaml2.AuthFrom(ctx)
+	if err != nil {
+		t.Fatalf("AuthFrom: %v", err)
+	}
+
+	rs80 := "/" + strings.Repeat("a", 79)
+	rs81 := "/" + strings.Repeat("a", 80)
+
+	if got, err := auth.IntendedURL(rs80, nil); err != nil || got != rs80 {
+		t.Fatalf("auth.IntendedURL(80 bytes) = (%q, %v)", got, err)
+	}
+	if _, err := auth.IntendedURL(rs81, nil); !errors.Is(err, saml2.ErrInvalidRelayState) {
+		t.Fatalf("expected ErrInvalidRelayState for 81-byte RelayState, got %v", err)
+	}
+	if _, err := auth.Login(saml2.AuthnRequestOptions{RelayState: rs81}); !errors.Is(err, saml2.ErrInvalidRelayState) {
+		t.Fatalf("expected ErrInvalidRelayState for 81-byte Login RelayState, got %v", err)
+	}
 }

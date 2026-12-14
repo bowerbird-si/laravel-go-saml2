@@ -101,8 +101,10 @@ const (
 	// DefaultMetadataCacheSeconds is the default SP metadata cacheDuration (1 week).
 	DefaultMetadataCacheSeconds uint64 = 604_800
 
-	// MaxRelayStateBytes is the maximum permitted byte length of a RelayState value.
+	// MaxRelayStateBytes is the default maximum permitted byte length of a RelayState value (2048 bytes).
 	MaxRelayStateBytes = 2048
+	// MaxBindingRelayStateBytes is the strict SAML 2.0 Bindings §§3.4.3/3.5.3 maximum RelayState length (80 bytes).
+	MaxBindingRelayStateBytes = 80
 	// MaxRedirectSigAlgBytes is the maximum raw (percent-encoded) byte length of an HTTP-Redirect SigAlg parameter.
 	MaxRedirectSigAlgBytes = 256
 	// MaxRedirectSignatureBytes is the maximum raw (percent-encoded) byte length of an HTTP-Redirect Signature parameter.

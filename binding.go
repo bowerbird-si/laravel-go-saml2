@@ -288,6 +288,31 @@ func ParseAndVerifyRedirectQuery(
 	maxB64Bytes int,
 	maxInflatedBytes int,
 ) (RedirectBindingParams, error) {
+	return parseAndVerifyRedirectQuery(
+		rawQuery,
+		paramName,
+		requireSignature,
+		idpCerts,
+		allowedAlgorithms,
+		maxB64Bytes,
+		maxInflatedBytes,
+		MaxRelayStateBytes,
+	)
+}
+
+func parseAndVerifyRedirectQuery(
+	rawQuery string,
+	paramName string,
+	requireSignature bool,
+	idpCerts []*X509Certificate,
+	allowedAlgorithms []SignatureAlgorithm,
+	maxB64Bytes int,
+	maxInflatedBytes int,
+	maxRelayStateBytes int,
+) (RedirectBindingParams, error) {
+	if maxRelayStateBytes <= 0 {
+		maxRelayStateBytes = MaxRelayStateBytes
+	}
 	maxQuery := MaxRedirectQueryBytes(maxB64Bytes)
 	if len(rawQuery) > maxQuery {
 		return RedirectBindingParams{}, newErrorf(ErrPayloadTooLarge, "payload size %d bytes exceeds limit of %d bytes", len(rawQuery), maxQuery)
@@ -331,7 +356,7 @@ func ParseAndVerifyRedirectQuery(
 		case paramName, otherMessageParam:
 			rawLimit = maxB64Bytes * percentEncodingFactor
 		case "RelayState":
-			rawLimit = MaxRelayStateBytes * percentEncodingFactor
+			rawLimit = maxRelayStateBytes * percentEncodingFactor
 		case "SigAlg":
 			rawLimit = MaxRedirectSigAlgBytes
 		case "Signature":
@@ -385,8 +410,8 @@ func ParseAndVerifyRedirectQuery(
 		if err != nil {
 			return RedirectBindingParams{}, newError(ErrInvalidBinding, "invalid RelayState percent-encoding")
 		}
-		if len(decodedRS) > MaxRelayStateBytes {
-			return RedirectBindingParams{}, newErrorf(ErrInvalidBinding, "RelayState exceeds %d bytes", MaxRelayStateBytes)
+		if len(decodedRS) > maxRelayStateBytes {
+			return RedirectBindingParams{}, newErrorf(ErrInvalidBinding, "RelayState exceeds %d bytes", maxRelayStateBytes)
 		}
 		relayState = decodedRS
 	}
@@ -499,11 +524,21 @@ func percentDecodeStrictUTF8(raw string) (string, error) {
 //     one of allowedOrigins by normalized origin (scheme://host[:port]).
 //   - Returns the normalized URL string so browsers follow exactly what was verified.
 func ValidateRelayState(relayState string, allowedOrigins []string) (string, error) {
+	return ValidateRelayStateWithLimit(relayState, allowedOrigins, MaxRelayStateBytes)
+}
+
+// ValidateRelayStateWithLimit validates a RelayState value like ValidateRelayState while enforcing
+// an explicit maximum byte length (for example MaxBindingRelayStateBytes = 80 per SAML 2.0 Bindings
+// §§3.4.3 and 3.5.3). When maxBytes <= 0, MaxRelayStateBytes is used.
+func ValidateRelayStateWithLimit(relayState string, allowedOrigins []string, maxBytes int) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxRelayStateBytes
+	}
 	if relayState == "" {
 		return "", newError(ErrInvalidRelayState, "RelayState must not be empty")
 	}
-	if len(relayState) > MaxRelayStateBytes {
-		return "", newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", MaxRelayStateBytes)
+	if len(relayState) > maxBytes {
+		return "", newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", maxBytes)
 	}
 	for _, r := range relayState {
 		if unicode.IsControl(r) {

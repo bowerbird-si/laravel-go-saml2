@@ -1,16 +1,65 @@
 package saml2
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"errors"
+	"io"
+	"math/big"
+	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/beevik/etree"
 	crewjam "github.com/crewjam/saml"
 	dsig "github.com/russellhaering/goxmldsig"
 )
+
+var (
+	inertCrewjamCertOnce   sync.Once
+	inertCrewjamCertBase64 string
+	inertCrewjamCertErr    error
+)
+
+// inertCrewjamSentinelCertBase64 returns raw Base64-encoded DER (the format expected by
+// crewjam/saml's ServiceProvider.IDPCertificate / parseCert) for a self-signed certificate whose
+// ephemeral private key is immediately discarded and whose validity window expired in 1970.
+//
+// Installing this certificate as crewjam/saml.ServiceProvider.IDPCertificate ensures crewjam's
+// own detached verifiers (HTTP-POST-SimpleSign and HTTP-Redirect) can NEVER verify any message
+// and bypass StrictSignatureVerifier, while XML-DSig verification always flows exclusively
+// through StrictSignatureVerifier against Client's pinned IDPConfig.Certificates.
+func inertCrewjamSentinelCertBase64() (string, error) {
+	inertCrewjamCertOnce.Do(func() {
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			inertCrewjamCertErr = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			Subject:      pkix.Name{CommonName: "inert-detached-verifier-sentinel.invalid"},
+			NotBefore:    time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
+			NotAfter:     time.Date(1970, 1, 2, 0, 0, 0, 0, time.UTC),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			inertCrewjamCertErr = err
+			return
+		}
+		// priv is intentionally discarded so no signature can ever verify under this certificate.
+		inertCrewjamCertBase64 = base64.StdEncoding.EncodeToString(der)
+	})
+	return inertCrewjamCertBase64, inertCrewjamCertErr
+}
 
 // StrictSignatureVerifier implements github.com/crewjam/saml.SignedElementVerifier using this
 // package's strict XML parser, Exclusive C14N engine, and pinned-algorithm XML-DSig verifier.
@@ -19,16 +68,19 @@ import (
 //   - direct-child <ds:Signature> only, exact XML-DSig schema shape (no <ds:Object>, no foreign children);
 //   - pinned algorithms (RSA-SHA256/384/512, ECDSA-P256-SHA256, ECDSA-P384-SHA384 with IEEE P1363 raw r||s);
 //   - pinned IdP X.509 certificates (rollover supported, embedded <ds:KeyInfo> never trusted);
+//   - IdP metadata validUntil enforcement when MetadataValidUntil is configured;
 //   - constant-time digest comparison and XML-DSig §4.4.3.3 bare #ID comment stripping;
 //   - XSW single-direct-<Assertion> structural invariant and optional assertion-signature enforcement
 //     when verifying <samlp:Response> elements;
-//   - returning the canonicalized verified element stripped of its <ds:Signature>, so crewjam/saml
-//     reads claims solely from verified bytes.
+//   - returning the exact canonicalized verified bytes produced during digest verification
+//     (preserving InclusiveNamespaces PrefixList bindings), so crewjam/saml reads claims solely
+//     from verified bytes.
 type StrictSignatureVerifier struct {
 	idpCerts               []*X509Certificate
 	allowedAlgorithms      []SignatureAlgorithm
 	maxPayloadBytes        int
 	requireAssertionSigned bool
+	metadataValidUntil     *time.Time
 }
 
 var _ crewjam.SignedElementVerifier = (*StrictSignatureVerifier)(nil)
@@ -36,7 +88,7 @@ var _ crewjam.SignedElementVerifier = (*StrictSignatureVerifier)(nil)
 // NewStrictSignatureVerifier constructs a hardened crewjam/saml.SignedElementVerifier pinned
 // to idpCerts and allowedAlgorithms (defaulting to DefaultAllowedSignatureAlgorithms when empty).
 func NewStrictSignatureVerifier(idpCerts []*X509Certificate, allowedAlgorithms []SignatureAlgorithm) *StrictSignatureVerifier {
-	return newStrictSignatureVerifier(idpCerts, allowedAlgorithms, DefaultMaxPayloadBytes, false)
+	return newStrictSignatureVerifier(idpCerts, allowedAlgorithms, DefaultMaxPayloadBytes, false, nil)
 }
 
 func newStrictSignatureVerifier(
@@ -44,6 +96,7 @@ func newStrictSignatureVerifier(
 	allowedAlgorithms []SignatureAlgorithm,
 	maxPayloadBytes int,
 	requireAssertionSigned bool,
+	metadataValidUntil *time.Time,
 ) *StrictSignatureVerifier {
 	algs := slices.Clone(allowedAlgorithms)
 	if len(algs) == 0 {
@@ -52,11 +105,17 @@ func newStrictSignatureVerifier(
 	if maxPayloadBytes <= 0 {
 		maxPayloadBytes = DefaultMaxPayloadBytes
 	}
+	var validUntil *time.Time
+	if metadataValidUntil != nil {
+		vu := metadataValidUntil.UTC()
+		validUntil = &vu
+	}
 	return &StrictSignatureVerifier{
 		idpCerts:               slices.Clone(idpCerts),
 		allowedAlgorithms:      algs,
 		maxPayloadBytes:        maxPayloadBytes,
 		requireAssertionSigned: requireAssertionSigned,
+		metadataValidUntil:     validUntil,
 	}
 }
 
@@ -69,13 +128,22 @@ func (v *StrictSignatureVerifier) VerifySignature(validationContext *dsig.Valida
 // VerifySignedElement implements crewjam/saml.SignedElementVerifier. It serializes el with its
 // in-scope ancestor namespaces preserved, parses it strictly, verifies its direct-child
 // enveloped <ds:Signature> against the pinned certificates and algorithms, and returns an
-// *etree.Element parsed from the canonicalized signed bytes (excluding <ds:Signature>).
-func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext, el *etree.Element) (*etree.Element, error) {
+// *etree.Element parsed from the exact canonicalized bytes verified against the digest.
+func (v *StrictSignatureVerifier) VerifySignedElement(validationContext *dsig.ValidationContext, el *etree.Element) (*etree.Element, error) {
 	if v == nil || len(v.idpCerts) == 0 {
 		return nil, newError(ErrConfiguration, "StrictSignatureVerifier requires at least one IdP certificate")
 	}
 	if el == nil {
 		return nil, newError(ErrSignatureStructure, "signed element is nil")
+	}
+	if v.metadataValidUntil != nil {
+		now := time.Now().UTC()
+		if validationContext != nil && validationContext.Clock != nil {
+			now = validationContext.Clock.Now().UTC()
+		}
+		if !now.Before(*v.metadataValidUntil) {
+			return nil, newError(ErrInvalidMetadata, "IdP metadata validUntil has expired")
+		}
 	}
 
 	rawXML, err := serializeEtreeWithInheritedNS(el)
@@ -117,6 +185,25 @@ func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext,
 }
 
 func (v *StrictSignatureVerifier) verifyResponseAssertions(root *XMLNode) error {
+	assertion, err := validateSingleDirectAssertion(root)
+	if err != nil {
+		return err
+	}
+	assertionHasSig := len(assertion.DirectChildren(NSDS, "Signature")) > 0
+	if assertionHasSig {
+		if _, err := VerifyEnvelopedSignature(assertion, v.idpCerts, v.allowedAlgorithms); err != nil {
+			return err
+		}
+	} else if v.requireAssertionSigned {
+		return newError(ErrSignatureMissing, "signed Response does not satisfy WantAssertionsSigned when Assertion is unsigned")
+	}
+	return nil
+}
+
+func validateSingleDirectAssertion(root *XMLNode) (*XMLNode, error) {
+	if root == nil || root.Namespace != NSSAMLP || root.Local != "Response" {
+		return nil, newError(ErrInvalidXML, "expected <samlp:Response> root element")
+	}
 	var allAssertions []*XMLNode
 	var encryptedFound bool
 	root.WalkElements(func(n *XMLNode) bool {
@@ -130,25 +217,16 @@ func (v *StrictSignatureVerifier) verifyResponseAssertions(root *XMLNode) error 
 		return true
 	})
 	if encryptedFound {
-		return newError(ErrEncryptedAssertionUnsupported, "")
+		return nil, newError(ErrEncryptedAssertionUnsupported, "")
 	}
 	directAssertions := root.DirectChildren(NSSAML, "Assertion")
 	if len(allAssertions) == 0 || len(directAssertions) == 0 {
-		return newError(ErrMissingAssertion, "")
+		return nil, newError(ErrMissingAssertion, "")
 	}
 	if len(allAssertions) != 1 || len(directAssertions) != 1 || allAssertions[0].ID != directAssertions[0].ID {
-		return newError(ErrMultipleAssertions, "Response must contain exactly one direct <saml:Assertion>")
+		return nil, newError(ErrMultipleAssertions, "Response must contain exactly one direct <saml:Assertion>")
 	}
-	assertion := directAssertions[0]
-	assertionHasSig := len(assertion.DirectChildren(NSDS, "Signature")) > 0
-	if assertionHasSig {
-		if _, err := VerifyEnvelopedSignature(assertion, v.idpCerts, v.allowedAlgorithms); err != nil {
-			return err
-		}
-	} else if v.requireAssertionSigned {
-		return newError(ErrSignatureMissing, "signed Response does not satisfy WantAssertionsSigned when Assertion is unsigned")
-	}
-	return nil
+	return directAssertions[0], nil
 }
 
 // serializeEtreeWithInheritedNS copies el and attaches any namespace declarations inherited
@@ -209,24 +287,38 @@ func (a *crewjamReplayCacheAdapter) Consume(id string, notOnOrAfter time.Time) e
 	return nil
 }
 
+// CrewjamResponseOptions configures Client.ParseCrewjamHTTPResponseWithOptions and
+// Client.ParseCrewjamXMLResponseWithOptions.
+type CrewjamResponseOptions struct {
+	// AllowSimpleSign explicitly opts in to SAML 2.0 HTTP-POST-SimpleSign binding on the
+	// hardened crewjam HTTP ACS path. Default is false: requests carrying Signature, SigAlg,
+	// or KeyInfo form controls are rejected with ErrInvalidBinding. When true, the detached
+	// SimpleSign signature is verified strictly against Client's pinned IDPConfig.Certificates
+	// and SecurityConfig.AllowedSignatureAlgorithms (never crewjam's detached verifier), and
+	// full-document strict XML parsing and WantAssertionsSigned still apply.
+	AllowSimpleSign bool
+	// Clock optionally overrides the clock used for crewjam response validation and IdP
+	// metadata validUntil checks (for deterministic tests).
+	Clock *dsig.Clock
+}
+
 // CrewjamServiceProvider returns a hardened *github.com/crewjam/saml.ServiceProvider
 // configured from c's validated SP/IdP settings and wired with StrictSignatureVerifier,
 // RejectSHA1Signatures=true, RejectUnknownConditions=true, RejectExpiredIDPMetadata=true,
 // pinned IdP certificates, and c's ReplayCache (when configured).
 //
-// Policy preservation and limitations:
+// Security guarantees:
 //   - Returns ErrConfiguration if WantMessagesSigned is true, because crewjam/saml accepts
 //     assertion-only signatures when the outer Response is unsigned and cannot enforce
 //     Response-level signature requirements; use Client.ProcessResponse directly for that policy.
-//   - When WantAssertionsSigned is true (the default), StrictSignatureVerifier enforces that
-//     even a signed Response must contain a signed single direct-child Assertion.
-//   - Callers using crewjam/saml's HTTP ParseResponse entry point MUST enforce an HTTP request
-//     body cap (e.g. http.MaxBytesReader) before parsing and reject HTTP-POST-SimpleSign
-//     requests (form field "Signature" != "") if strict WantAssertionsSigned and pre-parse
-//     size limits are required; use Client.ProcessResponse directly for full SecurityConfig
-//     enforcement across every binding.
-//   - crewjam/saml evaluates clock skew with its package-level saml.MaxClockSkew variable
-//     (default 180s) rather than per-client ClockSkew.
+//   - Installs an inert expired sentinel certificate as IDPCertificate (and omits signing keys
+//     from the synthetic IDPMetadata) so crewjam's own detached verifiers (HTTP-POST-SimpleSign
+//     and HTTP-Redirect) can NEVER verify any message and bypass StrictSignatureVerifier.
+//   - Routes all XML-DSig verification exclusively through StrictSignatureVerifier against
+//     c's pinned IDPConfig.Certificates, allowed algorithms, and MetadataValidUntil.
+//   - For HTTP ACS handling that enforces MaxPayloadBytes before XML parsing, full-document
+//     strict XML validation, and optional SimpleSign support, call Client.ParseCrewjamHTTPResponse
+//     or Client.ParseCrewjamXMLResponse (or use Client.ProcessResponse directly).
 func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 	if c == nil {
 		return nil, newError(ErrConfiguration, "client is nil")
@@ -257,28 +349,18 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		metadataURL = *parsedMeta
 	}
 
-	keyDescriptors := make([]crewjam.KeyDescriptor, 0, len(c.config.IDP.Certificates))
-	for _, cert := range c.config.IDP.Certificates {
-		if cert == nil {
-			continue
-		}
-		keyDescriptors = append(keyDescriptors, crewjam.KeyDescriptor{
-			Use: "signing",
-			KeyInfo: crewjam.KeyInfo{
-				X509Data: crewjam.X509Data{
-					X509Certificates: []crewjam.X509Certificate{
-						{Data: cert.Base64()},
-					},
-				},
-			},
-		})
+	sentinelCert, err := inertCrewjamSentinelCertBase64()
+	if err != nil {
+		return nil, newError(ErrConfiguration, "failed to initialize crewjam sentinel certificate")
 	}
 
+	// Intentionally omit KeyDescriptors from synthetic IDPMetadata and set IDPCertificate to
+	// the inert expired sentinel so crewjam's detached verifiers (SimpleSign / Redirect) can
+	// never verify using crewjam's own verifier and bypass StrictSignatureVerifier.
 	idpDesc := crewjam.IDPSSODescriptor{
 		SSODescriptor: crewjam.SSODescriptor{
 			RoleDescriptor: crewjam.RoleDescriptor{
 				ProtocolSupportEnumeration: NSSAMLP,
-				KeyDescriptors:             keyDescriptors,
 			},
 		},
 		SingleSignOnServices: []crewjam.Endpoint{
@@ -319,6 +401,7 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		AcsURL:                           *acsURL,
 		SloURL:                           sloURL,
 		IDPMetadata:                      idpMeta,
+		IDPCertificate:                   &sentinelCert,
 		AuthnNameIDFormat:                crewjam.NameIDFormat(c.config.SP.NameIDFormat),
 		AssertionConsumerServiceBindings: []string{c.config.SP.ACSBinding},
 		AllowIDPInitiated:                c.config.Security.AllowUnsolicitedResponses,
@@ -331,6 +414,7 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 			c.config.Security.AllowedSignatureAlgorithms,
 			c.config.Security.MaxPayloadBytes,
 			c.config.Security.WantAssertionsSigned,
+			c.config.IDP.MetadataValidUntil,
 		),
 	}
 	if c.config.SP.SLSURL != "" {
@@ -371,4 +455,201 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		}
 	}
 	return sp, nil
+}
+
+// ParseCrewjamHTTPResponse parses and verifies an incoming HTTP-POST SAML Response into a
+// *crewjam/saml.Assertion while enforcing MaxPayloadBytes BEFORE form/XML parsing, rejecting
+// HTTP-POST-SimpleSign by default, running strict full-document XML validation (DTD/PI/duplicate
+// IDs/XSW single-direct-Assertion), and verifying signatures exclusively via StrictSignatureVerifier.
+func (c *Client) ParseCrewjamHTTPResponse(req *http.Request, possibleRequestIDs []string) (*crewjam.Assertion, error) {
+	return c.ParseCrewjamHTTPResponseWithOptions(req, possibleRequestIDs, CrewjamResponseOptions{})
+}
+
+// ParseCrewjamHTTPResponseWithOptions is ParseCrewjamHTTPResponse with explicit CrewjamResponseOptions.
+func (c *Client) ParseCrewjamHTTPResponseWithOptions(req *http.Request, possibleRequestIDs []string, opts CrewjamResponseOptions) (*crewjam.Assertion, error) {
+	if c == nil {
+		return nil, newError(ErrConfiguration, "client is nil")
+	}
+	if req == nil || req.URL == nil {
+		return nil, newError(ErrInvalidBinding, "HTTP request is nil")
+	}
+	if req.Method != http.MethodPost {
+		return nil, newErrorf(ErrInvalidBinding, "expected HTTP POST for ACS response, got %q", req.Method)
+	}
+	if req.Body == nil {
+		return nil, newError(ErrInvalidBinding, "HTTP request body is empty")
+	}
+
+	// Reject binding parameters smuggled in the URL query string.
+	query := req.URL.Query()
+	for _, key := range []string{"SAMLResponse", "SAMLRequest", "RelayState", "SigAlg", "Signature", "KeyInfo"} {
+		if query.Has(key) {
+			return nil, newErrorf(ErrInvalidBinding, "binding parameter %q must not appear in the URL query", key)
+		}
+	}
+
+	// Enforce a strict request-body cap BEFORE form parsing or Base64/XML allocation.
+	maxPayload := c.config.Security.MaxPayloadBytes
+	if maxPayload <= 0 {
+		maxPayload = DefaultMaxPayloadBytes
+	}
+	maxFormBytes := int64(maxPayload)*percentEncodingFactor + int64(c.relayStateLimit())*percentEncodingFactor +
+		MaxRedirectSigAlgBytes + MaxRedirectSignatureBytes + 4096
+	rawBody, err := io.ReadAll(io.LimitReader(req.Body, maxFormBytes+1))
+	if err != nil {
+		return nil, newError(ErrInvalidBinding, "failed to read HTTP request body")
+	}
+	if int64(len(rawBody)) > maxFormBytes {
+		return nil, newErrorf(ErrPayloadTooLarge, "HTTP POST body exceeds limit of %d bytes", maxFormBytes)
+	}
+
+	form, err := url.ParseQuery(string(rawBody))
+	if err != nil {
+		return nil, newError(ErrInvalidBinding, "malformed application/x-www-form-urlencoded POST body")
+	}
+	for _, key := range []string{"SAMLResponse", "SAMLRequest", "RelayState", "SigAlg", "Signature", "KeyInfo"} {
+		if len(form[key]) > 1 {
+			return nil, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+		}
+	}
+	if form.Has("SAMLRequest") {
+		return nil, newError(ErrInvalidBinding, "ACS POST body must not contain SAMLRequest")
+	}
+
+	rawSAMLResp := form.Get("SAMLResponse")
+	if rawSAMLResp == "" {
+		return nil, newError(ErrInvalidBinding, "missing SAMLResponse POST parameter")
+	}
+	if len(rawSAMLResp) > maxPayload {
+		return nil, newErrorf(ErrPayloadTooLarge, "payload size %d bytes exceeds limit of %d bytes", len(rawSAMLResp), maxPayload)
+	}
+
+	hasRelayState := form.Has("RelayState")
+	relayState := form.Get("RelayState")
+	if hasRelayState && len(relayState) > c.relayStateLimit() {
+		return nil, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	}
+
+	hasSimpleSignControl := form.Has("Signature") || form.Has("SigAlg") || form.Has("KeyInfo")
+	if hasSimpleSignControl && !opts.AllowSimpleSign {
+		return nil, newError(ErrInvalidBinding, "HTTP-POST-SimpleSign is disabled; enable CrewjamResponseOptions.AllowSimpleSign to accept it")
+	}
+
+	decodedXML, err := decodeBase64WhitespaceTolerant(rawSAMLResp)
+	if err != nil {
+		return nil, err
+	}
+	if len(decodedXML) == 0 {
+		return nil, newError(ErrInvalidBinding, "decoded SAMLResponse XML is empty")
+	}
+	if len(decodedXML) > maxPayload {
+		return nil, newErrorf(ErrPayloadTooLarge, "decoded XML size %d bytes exceeds limit of %d bytes", len(decodedXML), maxPayload)
+	}
+
+	if hasSimpleSignControl {
+		if err := c.verifySimpleSignPOST(form, decodedXML, relayState, hasRelayState, opts.Clock); err != nil {
+			return nil, err
+		}
+	}
+
+	return c.ParseCrewjamXMLResponseWithOptions(decodedXML, possibleRequestIDs, *req.URL, opts)
+}
+
+func (c *Client) verifySimpleSignPOST(form url.Values, decodedXML []byte, relayState string, hasRelayState bool, clock *dsig.Clock) error {
+	if c.config.IDP.MetadataValidUntil != nil {
+		now := time.Now().UTC()
+		if clock != nil {
+			now = clock.Now().UTC()
+		}
+		if now.After(*c.config.IDP.MetadataValidUntil) {
+			return newError(ErrInvalidMetadata, "IdP metadata validUntil has expired")
+		}
+	}
+	sigAlgRaw := form.Get("SigAlg")
+	sigRaw := form.Get("Signature")
+	if sigAlgRaw == "" || sigRaw == "" {
+		return newError(ErrSignatureStructure, "HTTP-POST-SimpleSign requires both SigAlg and Signature parameters")
+	}
+	if len(sigAlgRaw) > MaxRedirectSigAlgBytes {
+		return newErrorf(ErrInvalidBinding, "SigAlg exceeds %d bytes", MaxRedirectSigAlgBytes)
+	}
+	if len(sigRaw) > MaxRedirectSignatureBytes {
+		return newErrorf(ErrInvalidBinding, "Signature exceeds %d bytes", MaxRedirectSignatureBytes)
+	}
+	sigAlg, err := ParseSignatureAlgorithm(sigAlgRaw)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(c.config.Security.AllowedSignatureAlgorithms, sigAlg) {
+		return newErrorf(ErrUnsupportedAlgorithm, "%q", sigAlgRaw)
+	}
+	sigBytes, err := base64.StdEncoding.Strict().DecodeString(sigRaw)
+	if err != nil {
+		return newError(ErrBase64Decode, "invalid HTTP-POST-SimpleSign Signature base64")
+	}
+
+	// Exact sstc-saml-binding-simplesign-cs-01 §2.5 signed octet sequence:
+	// SAMLResponse=<decodedXML>[&RelayState=<relayState>]&SigAlg=<sigAlg>
+	var signedContent bytes.Buffer
+	signedContent.WriteString("SAMLResponse=")
+	signedContent.Write(decodedXML)
+	if hasRelayState {
+		signedContent.WriteString("&RelayState=")
+		signedContent.WriteString(relayState)
+	}
+	signedContent.WriteString("&SigAlg=")
+	signedContent.WriteString(sigAlgRaw)
+
+	verified := false
+	for _, cert := range c.config.IDP.Certificates {
+		if cert != nil && cert.Verify(sigAlg, signedContent.Bytes(), sigBytes) == nil {
+			verified = true
+			break
+		}
+	}
+	if !verified {
+		return newError(ErrInvalidSignature, "")
+	}
+	return nil
+}
+
+// ParseCrewjamXMLResponse parses and verifies a decoded SAML Response XML payload into a
+// *crewjam/saml.Assertion while enforcing MaxPayloadBytes and strict full-document XML checks
+// (DTD/PI/duplicate IDs/depth/XSW single-direct-Assertion) BEFORE invoking crewjam/saml.
+func (c *Client) ParseCrewjamXMLResponse(decodedXML []byte, possibleRequestIDs []string, currentURL url.URL) (*crewjam.Assertion, error) {
+	return c.ParseCrewjamXMLResponseWithOptions(decodedXML, possibleRequestIDs, currentURL, CrewjamResponseOptions{})
+}
+
+// ParseCrewjamXMLResponseWithOptions is ParseCrewjamXMLResponse with explicit CrewjamResponseOptions.
+func (c *Client) ParseCrewjamXMLResponseWithOptions(decodedXML []byte, possibleRequestIDs []string, currentURL url.URL, opts CrewjamResponseOptions) (*crewjam.Assertion, error) {
+	if c == nil {
+		return nil, newError(ErrConfiguration, "client is nil")
+	}
+	maxPayload := c.config.Security.MaxPayloadBytes
+	if maxPayload <= 0 {
+		maxPayload = DefaultMaxPayloadBytes
+	}
+	if len(decodedXML) > maxPayload {
+		return nil, newErrorf(ErrPayloadTooLarge, "payload size %d bytes exceeds limit of %d bytes", len(decodedXML), maxPayload)
+	}
+
+	// Enforce full-document strict XML parsing and XSW single-direct-<Assertion> invariant
+	// BEFORE crewjam/saml allocates any etree DOM, even when only <Assertion> is signed.
+	doc, err := ParseStrictXML(string(decodedXML), maxPayload)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := validateSingleDirectAssertion(doc.Root); err != nil {
+		return nil, err
+	}
+
+	sp, err := c.CrewjamServiceProvider()
+	if err != nil {
+		return nil, err
+	}
+	if opts.Clock != nil {
+		sp.Clock = opts.Clock
+	}
+
+	return sp.ParseXMLResponse([]byte(doc.RawInput), possibleRequestIDs, currentURL)
 }

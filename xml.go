@@ -254,7 +254,8 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 		return nil, err
 	}
 
-	rawBytes := []byte(raw)
+	rawBytes := normalizeXML10Input([]byte(raw))
+	raw = string(rawBytes)
 	if containsASCIICaseInsensitive(rawBytes, []byte("<!doctype")) ||
 		containsASCIICaseInsensitive(rawBytes, []byte("<!entity")) {
 		return nil, newError(ErrDTDForbidden, "")
@@ -750,6 +751,79 @@ func containsASCIICaseInsensitive(haystack, needleLower []byte) bool {
 		}
 	}
 	return false
+}
+
+// normalizeXML10Input applies XML 1.0 §2.11 end-of-line normalization (\r\n and lone \r -> \n)
+// across the entire document (including comments, which Go's encoding/xml leaves unnormalized)
+// and XML 1.0 §3.3.3 attribute-value normalization (literal \t and \n inside start-tag attribute
+// values -> 0x20, while preserving character references such as &#x9;, &#xA;, and &#xD;).
+func normalizeXML10Input(data []byte) []byte {
+	// Pass 1: XML 1.0 §2.11 EOL normalization.
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); i++ {
+		if data[i] == '\r' {
+			out = append(out, '\n')
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i++
+			}
+		} else {
+			out = append(out, data[i])
+		}
+	}
+
+	// Pass 2: XML 1.0 §3.3.3 literal whitespace in start-tag quoted attribute values -> ' '.
+	n := len(out)
+	for i := 0; i < n; {
+		if out[i] != '<' {
+			i++
+			continue
+		}
+		rest := out[i:]
+		if bytes.HasPrefix(rest, []byte("<!--")) {
+			i = skipPast(out, i+4, []byte("-->"))
+			continue
+		}
+		if bytes.HasPrefix(rest, []byte("<![CDATA[")) {
+			i = skipPast(out, i+9, []byte("]]>"))
+			continue
+		}
+		if bytes.HasPrefix(rest, []byte("<?")) {
+			i = skipPast(out, i+2, []byte("?>"))
+			continue
+		}
+		if bytes.HasPrefix(rest, []byte("<!")) {
+			i = skipPast(out, i+2, []byte(">"))
+			continue
+		}
+		if bytes.HasPrefix(rest, []byte("</")) {
+			i = skipPast(out, i+2, []byte(">"))
+			continue
+		}
+
+		// Start tag: normalize literal '\t' and '\n' inside quoted attribute values.
+		j := i + 1
+		var quote byte
+		for j < n {
+			b := out[j]
+			if quote != 0 {
+				if b == quote {
+					quote = 0
+				} else if b == '\t' || b == '\n' {
+					out[j] = ' '
+				}
+			} else {
+				if b == '"' || b == '\'' {
+					quote = b
+				} else if b == '>' {
+					j++
+					break
+				}
+			}
+			j++
+		}
+		i = j
+	}
+	return out
 }
 
 // prescanStructure runs a linear lexical pre-scan before tree allocation to reject

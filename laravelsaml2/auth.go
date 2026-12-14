@@ -295,3 +295,13 @@ func (a *Auth) SLSResponseAt(rawQuery, expectedInResponseTo string, nowUnixSecs 
 func (a *Auth) Metadata() (string, error) {
 	return a.client.BuildSPMetadata()
 }
+
+// IntendedURL safely validates an optional RelayState redirect URL against allowedOrigins using
+// this Auth client's configured RelayState byte cap (80 bytes when StrictRelayStateLimit is true).
+// Returns ("", nil) when relayState is empty or whitespace-only.
+func (a *Auth) IntendedURL(relayState string, allowedOrigins []string) (string, error) {
+	if strings.TrimSpace(relayState) == "" {
+		return "", nil
+	}
+	return a.client.ValidateRelayState(relayState, allowedOrigins)
+}

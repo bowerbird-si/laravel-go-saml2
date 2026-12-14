@@ -136,8 +136,11 @@ validated so mistakes fail closed.
 - **Attack:** a canonicalizer that differs from the IdP's in namespace inheritance, `xmlns=""`,
   `PrefixList`, attribute order, or escaping either breaks valid logins or lets two different
   documents canonicalize to the same bytes.
-- **Mitigation:** `c14n.go` implements W3C Exclusive XML Canonicalization 1.0 (`xml-exc-c14n#` and
-  `xml-exc-c14n#WithComments`): only visibly utilized namespaces are rendered relative to the
+- **Mitigation:** `ParseStrictXML` applies XML 1.0 §2.11 end-of-line normalization (`\r\n` /
+  `\r` -> `\n` across the document including comments) and §3.3.3 lexical attribute-value
+  normalization (literal `\t`/`\n` inside start-tag attribute values -> `0x20`, preserving
+  character references `&#x9;`/`&#xA;`/`&#xD;`), then `c14n.go` implements W3C Exclusive XML
+  Canonicalization 1.0 (`xml-exc-c14n#` and `xml-exc-c14n#WithComments`): only visibly utilized namespaces are rendered relative to the
   nearest output ancestor; `xml:*` attributes are never inherited; `xmlns=""` is emitted only when
   the nearest output ancestor rendered a non-empty default; `InclusiveNamespaces/@PrefixList`
   prefixes (including `#default`) follow inclusive rules while unbound prefixes, duplicates, `xml`,
@@ -269,7 +272,9 @@ validated so mistakes fail closed.
 
 - **Attack:** `RelayState=//evil.example`, `\/evil.example`, `javascript:`, `data:`,
   `https://app.example.com@evil.example`, CRLF header injection, `https:evil.example`.
-- **Mitigation:** `ValidateRelayState` rejects empty values, inputs over 2,048 bytes, control
+- **Mitigation:** `ValidateRelayState` rejects empty values, inputs over `MaxRelayStateBytes`
+  (2,048 bytes, or `MaxBindingRelayStateBytes` = 80 bytes when `SecurityConfig.StrictRelayStateLimit`
+  / `SAML2_STRICT_RELAY_STATE_LIMIT=true` or `ValidateRelayStateWithLimit` is used), control
   characters (CR, LF, NUL…), leading or trailing whitespace, and backslashes. A single leading `/`
   is a same-site relative path. Anything else must parse as an absolute `http(s)` URL without
   userinfo whose origin is in the caller's explicit allowlist, returning the normalized URL.
@@ -358,13 +363,17 @@ validated so mistakes fail closed.
 - XML Encryption is unsupported in `v0.1.0`; IdPs that encrypt assertions fail closed.
 - Only Exclusive C14N is accepted for references and `SignedInfo`; IdPs signing with inclusive C14N
   or enveloped-only transforms are rejected fail-closed.
-- `Client.CrewjamServiceProvider()` returns `ErrConfiguration` if `WantMessagesSigned` is `true`
-  (since `crewjam/saml` accepts assertion-only signatures when Response is unsigned), wires
-  `ReplayCache` and `StrictSignatureVerifier` (enforcing `WantAssertionsSigned` and the single
-  direct-`<Assertion>` XSW invariant), and delegates remaining protocol checks to `crewjam/saml`
-  (which uses global `saml.MaxClockSkew`); callers who need `WantMessagesSigned`, per-client clock
-  skew, strict `Conditions`, and exact `ReplayCacheUntil` should use `saml2.Client` /
-  `laravelsaml2.Auth` directly.
+- `Client.CrewjamServiceProvider()` returns `ErrConfiguration` if `WantMessagesSigned` is `true`,
+  installs an inert expired sentinel `IDPCertificate` (and omits `KeyDescriptors` on synthetic
+  `IDPMetadata`) so `crewjam/saml`'s own detached verifiers (`HTTP-POST-SimpleSign` and
+  `HTTP-Redirect`) can never verify and bypass `StrictSignatureVerifier`, and enforces
+  `WantAssertionsSigned`, `MetadataValidUntil`, `ReplayCache`, and the single direct-`<Assertion>`
+  XSW invariant. `Client.ParseCrewjamHTTPResponse*` / `ParseCrewjamXMLResponse*` additionally
+  enforce `MaxPayloadBytes` before form/XML parsing, full-document strict XML validation, and
+  opt-in SimpleSign verification strictly against pinned IdP certificates and allowed algorithms.
+  Remaining `crewjam/saml` protocol checks use global `saml.MaxClockSkew`; callers who need
+  `WantMessagesSigned`, per-client clock skew, strict `Conditions`, and exact `ReplayCacheUntil`
+  should use `saml2.Client` / `laravelsaml2.Auth` directly.
 - Certificate expiry and revocation are not checked (pinned IdP keys, matching `php-saml`).
 - Go's garbage collector may retain copies of private key material in heap memory until reclaimed.
 
