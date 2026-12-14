@@ -116,7 +116,7 @@ Security design and threat analysis live in [design/threat-model.md](design/thre
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-26 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+27 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

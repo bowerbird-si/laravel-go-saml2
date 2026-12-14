@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -261,6 +262,11 @@ func serializeEtreeWithInheritedNS(el *etree.Element) (string, error) {
 
 	tmp := etree.NewDocument()
 	tmp.SetRoot(cloned)
+	// Preserve XML 1.0 §3.3.3 attribute character references (&#x9;, &#xA;, &#xD;) and
+	// text carriage returns (&#xD;) across the etree serialization round-trip so the
+	// subsequent strict XML parse does not turn decoded references into literal whitespace.
+	tmp.WriteSettings.CanonicalAttrVal = true
+	tmp.WriteSettings.CanonicalText = true
 	bytes, err := tmp.WriteToBytes()
 	if err != nil {
 		return "", newError(ErrInvalidXML, err.Error())
@@ -409,6 +415,7 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		RejectSHA1Signatures:             true,
 		RejectUnknownConditions:          true,
 		RejectExpiredIDPMetadata:         true,
+		LimitRelayStateLength:            c.config.Security.StrictRelayStateLimit,
 		SignatureVerifier: newStrictSignatureVerifier(
 			c.config.IDP.Certificates,
 			c.config.Security.AllowedSignatureAlgorithms,
@@ -480,21 +487,24 @@ func (c *Client) ParseCrewjamHTTPResponseWithOptions(req *http.Request, possible
 		return nil, newError(ErrInvalidBinding, "HTTP request body is empty")
 	}
 
-	// Reject binding parameters smuggled in the URL query string.
-	query := req.URL.Query()
-	for _, key := range []string{"SAMLResponse", "SAMLRequest", "RelayState", "SigAlg", "Signature", "KeyInfo"} {
-		if query.Has(key) {
-			return nil, newErrorf(ErrInvalidBinding, "binding parameter %q must not appear in the URL query", key)
-		}
-	}
-
-	// Enforce a strict request-body cap BEFORE form parsing or Base64/XML allocation.
+	// Enforce a strict request-body and query cap BEFORE form parsing or Base64/XML allocation.
 	maxPayload := c.config.Security.MaxPayloadBytes
 	if maxPayload <= 0 {
 		maxPayload = DefaultMaxPayloadBytes
 	}
-	maxFormBytes := int64(maxPayload)*percentEncodingFactor + int64(c.relayStateLimit())*percentEncodingFactor +
+	maxRelayState := c.relayStateLimit()
+	maxFormBytes := int64(maxPayload)*percentEncodingFactor + int64(maxRelayState)*percentEncodingFactor +
 		MaxRedirectSigAlgBytes + MaxRedirectSignatureBytes + 4096
+
+	// Reject oversized query strings and binding parameters smuggled in the URL query string
+	// without allocating an unbounded url.Values map.
+	if int64(len(req.URL.RawQuery)) > maxFormBytes {
+		return nil, newErrorf(ErrPayloadTooLarge, "HTTP query string exceeds limit of %d bytes", maxFormBytes)
+	}
+	if err := rejectSmuggledQueryBindingParams(req.URL.RawQuery); err != nil {
+		return nil, err
+	}
+
 	rawBody, err := io.ReadAll(io.LimitReader(req.Body, maxFormBytes+1))
 	if err != nil {
 		return nil, newError(ErrInvalidBinding, "failed to read HTTP request body")
@@ -503,39 +513,20 @@ func (c *Client) ParseCrewjamHTTPResponseWithOptions(req *http.Request, possible
 		return nil, newErrorf(ErrPayloadTooLarge, "HTTP POST body exceeds limit of %d bytes", maxFormBytes)
 	}
 
-	form, err := url.ParseQuery(string(rawBody))
+	fields, err := parseBoundedPOSTForm(string(rawBody), maxPayload, maxRelayState)
 	if err != nil {
-		return nil, newError(ErrInvalidBinding, "malformed application/x-www-form-urlencoded POST body")
+		return nil, err
 	}
-	for _, key := range []string{"SAMLResponse", "SAMLRequest", "RelayState", "SigAlg", "Signature", "KeyInfo"} {
-		if len(form[key]) > 1 {
-			return nil, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
-		}
-	}
-	if form.Has("SAMLRequest") {
-		return nil, newError(ErrInvalidBinding, "ACS POST body must not contain SAMLRequest")
-	}
-
-	rawSAMLResp := form.Get("SAMLResponse")
-	if rawSAMLResp == "" {
+	if fields.rawSAMLResponse == "" {
 		return nil, newError(ErrInvalidBinding, "missing SAMLResponse POST parameter")
 	}
-	if len(rawSAMLResp) > maxPayload {
-		return nil, newErrorf(ErrPayloadTooLarge, "payload size %d bytes exceeds limit of %d bytes", len(rawSAMLResp), maxPayload)
-	}
 
-	hasRelayState := form.Has("RelayState")
-	relayState := form.Get("RelayState")
-	if hasRelayState && len(relayState) > c.relayStateLimit() {
-		return nil, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
-	}
-
-	hasSimpleSignControl := form.Has("Signature") || form.Has("SigAlg") || form.Has("KeyInfo")
+	hasSimpleSignControl := fields.hasSignature || fields.hasSigAlg || fields.hasKeyInfo
 	if hasSimpleSignControl && !opts.AllowSimpleSign {
 		return nil, newError(ErrInvalidBinding, "HTTP-POST-SimpleSign is disabled; enable CrewjamResponseOptions.AllowSimpleSign to accept it")
 	}
 
-	decodedXML, err := decodeBase64WhitespaceTolerant(rawSAMLResp)
+	decodedXML, err := decodeBase64WhitespaceTolerant(fields.rawSAMLResponse)
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +538,7 @@ func (c *Client) ParseCrewjamHTTPResponseWithOptions(req *http.Request, possible
 	}
 
 	if hasSimpleSignControl {
-		if err := c.verifySimpleSignPOST(form, decodedXML, relayState, hasRelayState, opts.Clock); err != nil {
+		if err := c.verifySimpleSignPOST(fields, decodedXML, opts.Clock); err != nil {
 			return nil, err
 		}
 	}
@@ -555,18 +546,198 @@ func (c *Client) ParseCrewjamHTTPResponseWithOptions(req *http.Request, possible
 	return c.ParseCrewjamXMLResponseWithOptions(decodedXML, possibleRequestIDs, *req.URL, opts)
 }
 
-func (c *Client) verifySimpleSignPOST(form url.Values, decodedXML []byte, relayState string, hasRelayState bool, clock *dsig.Clock) error {
+type boundedPOSTFields struct {
+	rawSAMLResponse string
+	hasRelayState   bool
+	relayState      string
+	hasSigAlg       bool
+	sigAlg          string
+	hasSignature    bool
+	signature       string
+	hasKeyInfo      bool
+}
+
+func isSAMLBindingParamName(name string) bool {
+	switch name {
+	case "SAMLResponse", "SAMLRequest", "RelayState", "SigAlg", "Signature", "KeyInfo":
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIIHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func decodedFormFieldLen(raw string) (int, error) {
+	n := 0
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' {
+			if i+2 >= len(raw) || !isASCIIHexDigit(raw[i+1]) || !isASCIIHexDigit(raw[i+2]) {
+				return 0, newError(ErrInvalidBinding, "malformed application/x-www-form-urlencoded POST body")
+			}
+			i += 2
+		}
+		n++
+	}
+	return n, nil
+}
+
+func rejectSmuggledQueryBindingParams(rawQuery string) error {
+	for rawQuery != "" {
+		var seg string
+		if idx := strings.IndexAny(rawQuery, "&;"); idx >= 0 {
+			seg = rawQuery[:idx]
+			rawQuery = rawQuery[idx+1:]
+		} else {
+			seg = rawQuery
+			rawQuery = ""
+		}
+		if seg == "" {
+			continue
+		}
+		rawKey := seg
+		if eq := strings.IndexByte(seg, '='); eq >= 0 {
+			rawKey = seg[:eq]
+		}
+		// Longest SAML binding parameter name is "SAMLResponse" (12 bytes; at most 36 encoded bytes).
+		if len(rawKey) > 36 {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		if isSAMLBindingParamName(key) {
+			return newErrorf(ErrInvalidBinding, "binding parameter %q must not appear in the URL query", key)
+		}
+	}
+	return nil
+}
+
+// parseBoundedPOSTForm scans an application/x-www-form-urlencoded POST body and enforces
+// per-field decoded length limits BEFORE unescaping or allocating field values.
+func parseBoundedPOSTForm(rawBody string, maxPayload int, maxRelayState int) (boundedPOSTFields, error) {
+	var (
+		out      boundedPOSTFields
+		seenResp bool
+	)
+	rest := rawBody
+	for rest != "" {
+		var pair string
+		if idx := strings.IndexByte(rest, '&'); idx >= 0 {
+			pair = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			pair = rest
+			rest = ""
+		}
+		if pair == "" {
+			continue
+		}
+		if strings.ContainsRune(pair, ';') {
+			return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed application/x-www-form-urlencoded POST body")
+		}
+		rawKey, rawVal := pair, ""
+		if eq := strings.IndexByte(pair, '='); eq >= 0 {
+			rawKey = pair[:eq]
+			rawVal = pair[eq+1:]
+		}
+		keyLen, err := decodedFormFieldLen(rawKey)
+		if err != nil {
+			return boundedPOSTFields{}, err
+		}
+		valLen, err := decodedFormFieldLen(rawVal)
+		if err != nil {
+			return boundedPOSTFields{}, err
+		}
+		// Only binding keys can be up to 12 bytes ("SAMLResponse"); ignore unrelated form fields
+		// after validating their percent-encoding syntax above.
+		if keyLen > 12 {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed application/x-www-form-urlencoded POST body")
+		}
+		switch key {
+		case "SAMLRequest":
+			return boundedPOSTFields{}, newError(ErrInvalidBinding, "ACS POST body must not contain SAMLRequest")
+		case "SAMLResponse":
+			if seenResp {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+			}
+			if valLen > maxPayload {
+				return boundedPOSTFields{}, newErrorf(ErrPayloadTooLarge, "payload size %d bytes exceeds limit of %d bytes", valLen, maxPayload)
+			}
+			val, err := url.QueryUnescape(rawVal)
+			if err != nil {
+				return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed SAMLResponse POST parameter")
+			}
+			out.rawSAMLResponse = val
+			seenResp = true
+		case "RelayState":
+			if out.hasRelayState {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+			}
+			if valLen > maxRelayState {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", maxRelayState)
+			}
+			val, err := url.QueryUnescape(rawVal)
+			if err != nil {
+				return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed RelayState POST parameter")
+			}
+			out.hasRelayState = true
+			out.relayState = val
+		case "SigAlg":
+			if out.hasSigAlg {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+			}
+			if valLen > MaxRedirectSigAlgBytes {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "SigAlg exceeds %d bytes", MaxRedirectSigAlgBytes)
+			}
+			val, err := url.QueryUnescape(rawVal)
+			if err != nil {
+				return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed SigAlg POST parameter")
+			}
+			out.hasSigAlg = true
+			out.sigAlg = val
+		case "Signature":
+			if out.hasSignature {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+			}
+			if valLen > MaxRedirectSignatureBytes {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "Signature exceeds %d bytes", MaxRedirectSignatureBytes)
+			}
+			val, err := url.QueryUnescape(rawVal)
+			if err != nil {
+				return boundedPOSTFields{}, newError(ErrInvalidBinding, "malformed Signature POST parameter")
+			}
+			out.hasSignature = true
+			out.signature = val
+		case "KeyInfo":
+			if out.hasKeyInfo {
+				return boundedPOSTFields{}, newErrorf(ErrInvalidBinding, "duplicate POST form parameter %q", key)
+			}
+			out.hasKeyInfo = true
+		}
+	}
+	return out, nil
+}
+
+func (c *Client) verifySimpleSignPOST(fields boundedPOSTFields, decodedXML []byte, clock *dsig.Clock) error {
 	if c.config.IDP.MetadataValidUntil != nil {
 		now := time.Now().UTC()
 		if clock != nil {
 			now = clock.Now().UTC()
 		}
-		if now.After(*c.config.IDP.MetadataValidUntil) {
+		if !now.Before(*c.config.IDP.MetadataValidUntil) {
 			return newError(ErrInvalidMetadata, "IdP metadata validUntil has expired")
 		}
 	}
-	sigAlgRaw := form.Get("SigAlg")
-	sigRaw := form.Get("Signature")
+	sigAlgRaw := fields.sigAlg
+	sigRaw := fields.signature
 	if sigAlgRaw == "" || sigRaw == "" {
 		return newError(ErrSignatureStructure, "HTTP-POST-SimpleSign requires both SigAlg and Signature parameters")
 	}
@@ -593,9 +764,9 @@ func (c *Client) verifySimpleSignPOST(form url.Values, decodedXML []byte, relayS
 	var signedContent bytes.Buffer
 	signedContent.WriteString("SAMLResponse=")
 	signedContent.Write(decodedXML)
-	if hasRelayState {
+	if fields.hasRelayState {
 		signedContent.WriteString("&RelayState=")
-		signedContent.WriteString(relayState)
+		signedContent.WriteString(fields.relayState)
 	}
 	signedContent.WriteString("&SigAlg=")
 	signedContent.WriteString(sigAlgRaw)
@@ -651,5 +822,5 @@ func (c *Client) ParseCrewjamXMLResponseWithOptions(decodedXML []byte, possibleR
 		sp.Clock = opts.Clock
 	}
 
-	return sp.ParseXMLResponse([]byte(doc.RawInput), possibleRequestIDs, currentURL)
+	return sp.ParseXMLResponse(normalizeXML10Input(decodedXML), possibleRequestIDs, currentURL)
 }

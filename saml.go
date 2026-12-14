@@ -1103,8 +1103,8 @@ func (c *Client) BuildAuthnRequest(opts AuthnRequestOptions) (AuthnRequestResult
 		redirectAlg = c.config.Security.SignatureAlgorithm
 	}
 
-	if opts.RelayState != "" && len(opts.RelayState) > c.relayStateLimit() {
-		return AuthnRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	if c.config.Security.StrictRelayStateLimit && len(opts.RelayState) > MaxBindingRelayStateBytes {
+		return AuthnRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", MaxBindingRelayStateBytes)
 	}
 
 	var rsPtr *string
@@ -1612,8 +1612,8 @@ func (c *Client) BuildLogoutRequest(opts LogoutRequestOptions) (LogoutRequestRes
 		sigAlg = c.config.Security.SignatureAlgorithm
 	}
 
-	if opts.RelayState != "" && len(opts.RelayState) > c.relayStateLimit() {
-		return LogoutRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	if c.config.Security.StrictRelayStateLimit && len(opts.RelayState) > MaxBindingRelayStateBytes {
+		return LogoutRequestResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", MaxBindingRelayStateBytes)
 	}
 
 	var rsPtr *string
@@ -1701,8 +1701,8 @@ func (c *Client) BuildLogoutResponseAt(inResponseTo, relayState, statusCode, res
 		sigAlg = c.config.Security.SignatureAlgorithm
 	}
 
-	if relayState != "" && len(relayState) > c.relayStateLimit() {
-		return LogoutResponseResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", c.relayStateLimit())
+	if c.config.Security.StrictRelayStateLimit && len(relayState) > MaxBindingRelayStateBytes {
+		return LogoutResponseResult{}, newErrorf(ErrInvalidRelayState, "RelayState exceeds %d bytes", MaxBindingRelayStateBytes)
 	}
 
 	var rsPtr *string

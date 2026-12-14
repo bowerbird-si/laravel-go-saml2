@@ -254,8 +254,19 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 		return nil, err
 	}
 
-	rawBytes := normalizeXML10Input([]byte(raw))
-	raw = string(rawBytes)
+	rawBytes, origOffsets := normalizeXML10InputWithMap([]byte(raw))
+	mapOffset := func(normPos int) int {
+		if origOffsets == nil {
+			return normPos
+		}
+		if normPos < 0 {
+			return 0
+		}
+		if normPos >= len(origOffsets) {
+			return len(raw)
+		}
+		return origOffsets[normPos]
+	}
 	if containsASCIICaseInsensitive(rawBytes, []byte("<!doctype")) ||
 		containsASCIICaseInsensitive(rawBytes, []byte("<!entity")) {
 		return nil, newError(ErrDTDForbidden, "")
@@ -343,7 +354,7 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 		case xml.ProcInst:
 			// Allow at most one leading <?xml ...?> declaration at the very start of the document.
 			if t.Target == "xml" && !seenXMLDecl && !seenBefore && root == nil && len(stack) == 0 {
-				if err := validateXMLDecl(raw[:tokStart], string(t.Inst)); err != nil {
+				if err := validateXMLDecl(raw[:mapOffset(tokStart)], string(t.Inst)); err != nil {
 					return nil, err
 				}
 				seenXMLDecl = true
@@ -493,7 +504,7 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 
 			// Find exact '<' start of this start tag within [tokStart, tokEnd).
 			tagStart := tokStart
-			if idx := strings.IndexByte(raw[tokStart:tokEnd], '<'); idx >= 0 {
+			if idx := bytes.IndexByte(rawBytes[tokStart:tokEnd], '<'); idx >= 0 {
 				tagStart = tokStart + idx
 			}
 
@@ -506,8 +517,8 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 				Attrs:       attrs,
 				NSDecls:     nsDecls,
 				Parent:      parent,
-				StartOffset: tagStart,
-				EndOffset:   tokEnd,
+				StartOffset: mapOffset(tagStart),
+				EndOffset:   mapOffset(tokEnd),
 				doc:         doc,
 				scope:       scope,
 			}
@@ -531,7 +542,7 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 			if top.Prefix != t.Name.Space || top.Local != t.Name.Local {
 				return nil, newErrorf(ErrInvalidXML, "mismatched closing tag </%s>", qualifiedName(t.Name.Space, t.Name.Local))
 			}
-			top.EndOffset = tokEnd
+			top.EndOffset = mapOffset(tokEnd)
 			stack = stack[:len(stack)-1]
 
 		case xml.CharData:
@@ -758,20 +769,42 @@ func containsASCIICaseInsensitive(haystack, needleLower []byte) bool {
 // and XML 1.0 §3.3.3 attribute-value normalization (literal \t and \n inside start-tag attribute
 // values -> 0x20, while preserving character references such as &#x9;, &#xA;, and &#xD;).
 func normalizeXML10Input(data []byte) []byte {
+	out, _ := normalizeXML10InputWithMap(data)
+	return out
+}
+
+// normalizeXML10InputWithMap performs normalizeXML10Input and also returns a mapping from each
+// byte offset in the normalized slice back to its byte offset in data when CRLF sequences
+// shortened the buffer (otherwise nil, meaning normalized and original offsets are identical).
+func normalizeXML10InputWithMap(data []byte) ([]byte, []int) {
 	// Pass 1: XML 1.0 §2.11 EOL normalization.
-	out := make([]byte, 0, len(data))
-	for i := 0; i < len(data); i++ {
-		if data[i] == '\r' {
-			out = append(out, '\n')
-			if i+1 < len(data) && data[i+1] == '\n' {
-				i++
+	hasCR := bytes.IndexByte(data, '\r') >= 0
+	var (
+		out         []byte
+		origOffsets []int
+	)
+	if !hasCR {
+		out = make([]byte, len(data))
+		copy(out, data)
+	} else {
+		out = make([]byte, 0, len(data))
+		origOffsets = make([]int, 0, len(data)+1)
+		for i := 0; i < len(data); i++ {
+			origOffsets = append(origOffsets, i)
+			if data[i] == '\r' {
+				out = append(out, '\n')
+				if i+1 < len(data) && data[i+1] == '\n' {
+					i++
+				}
+			} else {
+				out = append(out, data[i])
 			}
-		} else {
-			out = append(out, data[i])
 		}
+		origOffsets = append(origOffsets, len(data))
 	}
 
 	// Pass 2: XML 1.0 §3.3.3 literal whitespace in start-tag quoted attribute values -> ' '.
+	// Every replacement is 1-to-1 in byte length, so origOffsets remains exact.
 	n := len(out)
 	for i := 0; i < n; {
 		if out[i] != '<' {
@@ -823,7 +856,7 @@ func normalizeXML10Input(data []byte) []byte {
 		}
 		i = j
 	}
-	return out
+	return out, origOffsets
 }
 
 // prescanStructure runs a linear lexical pre-scan before tree allocation to reject

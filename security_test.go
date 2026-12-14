@@ -1385,6 +1385,21 @@ func TestStrict80ByteRelayStateLimit(t *testing.T) {
 		t.Errorf("BuildLogoutResponse accepted 81-byte RelayState: %v", err)
 	}
 
+	// Non-strict client preserves v0.1.0 outbound behavior (no outbound cap when StrictRelayStateLimit=false).
+	defaultClient := newTestClient(t, []*saml2.X509Certificate{idpKP.cert}, nil)
+	over2048 := "/" + strings.Repeat("b", saml2.MaxRelayStateBytes+10)
+	defOpts := saml2.DefaultAuthnRequestOptions()
+	defOpts.RelayState = over2048
+	if _, err := defaultClient.BuildAuthnRequest(defOpts); err != nil {
+		t.Errorf("default (non-strict) BuildAuthnRequest should preserve v0.1.0 outbound behavior, got %v", err)
+	}
+	if _, err := defaultClient.BuildLogoutRequest(saml2.LogoutRequestOptions{NameID: "alice@example.com", RelayState: over2048}); err != nil {
+		t.Errorf("default (non-strict) BuildLogoutRequest should preserve v0.1.0 outbound behavior, got %v", err)
+	}
+	if _, err := defaultClient.BuildLogoutResponse("_lr1", over2048, ""); err != nil {
+		t.Errorf("default (non-strict) BuildLogoutResponse should preserve v0.1.0 outbound behavior, got %v", err)
+	}
+
 	// Inbound HTTP-Redirect LogoutRequest rejects 81-byte RelayState and accepts 80-byte RelayState.
 	logoutXML := fmt.Sprintf(
 		`<samlp:LogoutRequest xmlns:samlp="%s" xmlns:saml="%s" ID="_slo_rs" Version="2.0" IssueInstant="%s" Destination="%s">`+
@@ -1469,16 +1484,30 @@ func TestCrewjamHardenedACSAndDetachedVerifierBlocked(t *testing.T) {
 	fakeClock := dsig.NewFakeClockAt(time.Unix(testNowUnix, 0).UTC())
 
 	// 1. Direct crewjam.ServiceProvider.ParseResponse MUST NEVER verify HTTP-POST-SimpleSign
-	//    via crewjam's detached verifier (even when genuinely signed by the real IdP key!).
+	//    via crewjam's detached verifier (even when genuinely signed by the real IdP key and ParseForm was called!).
 	cjSP, err := client.CrewjamServiceProvider()
 	if err != nil {
 		t.Fatalf("CrewjamServiceProvider: %v", err)
 	}
+	if !cjSP.LimitRelayStateLength {
+		t.Fatal("expected CrewjamServiceProvider.LimitRelayStateLength=true when StrictRelayStateLimit=true")
+	}
+	if _, err := cjSP.MakeRedirectAuthenticationRequest("/" + strings.Repeat("r", 80)); err == nil {
+		t.Error("expected CrewjamServiceProvider.MakeRedirectAuthenticationRequest to reject 81-byte RelayState")
+	}
 	cjSP.Clock = fakeClock
-	if _, err := cjSP.ParseResponse(makeSimpleSignPOST(unsignedResp, "/ok", saml2.SignatureRSASHA256), []string{"_req_ss"}); err == nil {
+	reqSSUnsigned := makeSimpleSignPOST(unsignedResp, "/ok", saml2.SignatureRSASHA256)
+	if err := reqSSUnsigned.ParseForm(); err != nil {
+		t.Fatalf("ParseForm: %v", err)
+	}
+	if _, err := cjSP.ParseResponse(reqSSUnsigned, []string{"_req_ss"}); err == nil {
 		t.Fatal("CrewjamServiceProvider.ParseResponse verified SimpleSign through crewjam's detached verifier!")
 	}
-	if _, err := cjSP.ParseResponse(makeSimpleSignPOST(assertionSignedResp, "/ok", saml2.SignatureRSASHA256), []string{"_req_ss"}); err == nil {
+	reqSSSigned := makeSimpleSignPOST(assertionSignedResp, "/ok", saml2.SignatureRSASHA256)
+	if err := reqSSSigned.ParseForm(); err != nil {
+		t.Fatalf("ParseForm: %v", err)
+	}
+	if _, err := cjSP.ParseResponse(reqSSSigned, []string{"_req_ss"}); err == nil {
 		t.Fatal("CrewjamServiceProvider.ParseResponse accepted SimpleSign through crewjam's detached verifier!")
 	}
 
@@ -1504,8 +1533,13 @@ func TestCrewjamHardenedACSAndDetachedVerifierBlocked(t *testing.T) {
 		t.Fatalf("ParseCrewjamHTTPResponseWithOptions failed on valid HTTP-POST: a=%v err=%v", a, err)
 	}
 
-	// 4. ParseCrewjamHTTPResponse enforces MaxPayloadBytes BEFORE XML parsing.
+	// 4. ParseCrewjamHTTPResponse enforces MaxPayloadBytes on RawQuery and POST form BEFORE decoding/XML parsing.
 	oversized := strings.Repeat("A", 20*1024)
+	oversizedQueryReq := httptest.NewRequest(http.MethodPost, testSPACSURL+"?pad="+strings.Repeat("q", 60*1024), strings.NewReader("SAMLResponse=QQ=="))
+	oversizedQueryReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if _, err := client.ParseCrewjamHTTPResponseWithOptions(oversizedQueryReq, []string{"_req_ss"}, saml2.CrewjamResponseOptions{Clock: fakeClock}); !errors.Is(err, saml2.ErrPayloadTooLarge) {
+		t.Errorf("expected ErrPayloadTooLarge for oversized RawQuery, got %v", err)
+	}
 	oversizedReq := httptest.NewRequest(http.MethodPost, testSPACSURL, strings.NewReader("SAMLResponse="+oversized))
 	oversizedReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if _, err := client.ParseCrewjamHTTPResponseWithOptions(oversizedReq, []string{"_req_ss"}, saml2.CrewjamResponseOptions{Clock: fakeClock}); !errors.Is(err, saml2.ErrPayloadTooLarge) {
@@ -1566,16 +1600,84 @@ func TestCrewjamHardenedACSAndDetachedVerifierBlocked(t *testing.T) {
 		t.Errorf("expected ErrMultipleAssertions on full-document XSW check before crewjam, got %v", err)
 	}
 
-	// 9. StrictSignatureVerifier enforces IDPConfig.MetadataValidUntil expiry.
-	past := time.Unix(testNowUnix-10, 0).UTC()
+	// 9. StrictSignatureVerifier and SimpleSign both enforce IDPConfig.MetadataValidUntil expiry (including equality).
+	atNow := time.Unix(testNowUnix, 0).UTC()
 	expCfg := saml2.NewClientConfig(spCfg, idpCfg)
-	expCfg.IDP.MetadataValidUntil = &past
+	expCfg.IDP.MetadataValidUntil = &atNow
 	expClient, _ := saml2.NewClient(expCfg)
 	if _, err := expClient.ParseCrewjamHTTPResponseWithOptions(
 		makePlainPOST(assertionSignedResp, "/ok"),
 		[]string{"_req_ss"},
 		saml2.CrewjamResponseOptions{Clock: fakeClock},
 	); err == nil {
-		t.Error("expected expired MetadataValidUntil to be rejected in StrictSignatureVerifier")
+		t.Error("expected MetadataValidUntil == now to be rejected in StrictSignatureVerifier")
+	}
+	if _, err := expClient.ParseCrewjamHTTPResponseWithOptions(
+		makeSimpleSignPOST(assertionSignedResp, "/ok", saml2.SignatureRSASHA256),
+		[]string{"_req_ss"},
+		saml2.CrewjamResponseOptions{AllowSimpleSign: true, Clock: fakeClock},
+	); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ErrInvalidMetadata for SimpleSign at MetadataValidUntil == now, got %v", err)
+	}
+
+	// 10. Signed assertion containing XML character references (&#x9;, &#xA;, &#xD; in attributes and &#xD; in text)
+	//     MUST round-trip through crewjam's etree serialization into StrictSignatureVerifier without failing digest check.
+	charRefAttr := `<saml:Attribute Name="meta" FriendlyName="a&#x9;b&#xA;c&#xD;d">` +
+		`<saml:AttributeValue>line1&#xD;line2</saml:AttributeValue></saml:Attribute></saml:AttributeStatement>`
+	charRefAssertion := strings.Replace(
+		buildUnsignedAssertion("_a_cref", "alice@example.com", "_req_ss", testSPEntityID, testSPACSURL, testNowUnix-60, testNowUnix+300, "", ""),
+		"</saml:AttributeStatement>",
+		charRefAttr,
+		1,
+	)
+	signedCharRefAssertion, err := saml2.SignEnvelopedXML(charRefAssertion, idpKP.key, idpKP.cert, saml2.SignatureRSASHA256, saml2.DigestAlgSHA256)
+	if err != nil {
+		t.Fatalf("SignEnvelopedXML(charRefAssertion): %v", err)
+	}
+	charRefResp := wrapResponse("_r_cref", "_req_ss", testSPACSURL, signedCharRefAssertion)
+	if a, err := client.ParseCrewjamHTTPResponseWithOptions(
+		makePlainPOST(charRefResp, "/ok"),
+		[]string{"_req_ss"},
+		saml2.CrewjamResponseOptions{Clock: fakeClock},
+	); err != nil || a == nil {
+		t.Fatalf("ParseCrewjamHTTPResponseWithOptions failed on signed assertion with character-reference whitespace: %v", err)
+	}
+}
+
+func TestXML10NormalizationPreservesRawInputAndOffsets(t *testing.T) {
+	idpKP := generateSyntheticRSA(t, 2048, "idp.example.com")
+	raw := "<?xml version=\"1.0\"?>\r\n<root\r\n  xmlns=\"urn:example:ns\" ID=\"_r1\" a=\"x\ty\r\nz\">\r\n  <child ID=\"_c1\">hi\r\nthere</child>\r\n</root>"
+	doc, err := saml2.ParseStrictXML(raw, 4096)
+	if err != nil {
+		t.Fatalf("ParseStrictXML: %v", err)
+	}
+	if doc.RawInput != raw {
+		t.Fatalf("XMLDocument.RawInput was modified:\ngot:  %q\nwant: %q", doc.RawInput, raw)
+	}
+	rootSlice := doc.RawInput[doc.Root.StartOffset:doc.Root.EndOffset]
+	if !strings.HasPrefix(rootSlice, "<root\r\n") || !strings.HasSuffix(rootSlice, "</root>") {
+		t.Fatalf("unexpected root slice from StartOffset..EndOffset: %q", rootSlice)
+	}
+	children := doc.Root.DirectChildren("urn:example:ns", "child")
+	if len(children) != 1 {
+		t.Fatalf("expected 1 child element, got %d", len(children))
+	}
+	child := children[0]
+	childSlice := doc.RawInput[child.StartOffset:child.EndOffset]
+	if childSlice != "<child ID=\"_c1\">hi\r\nthere</child>" {
+		t.Fatalf("child slice = %q, want exact original CRLF substring", childSlice)
+	}
+
+	// SignEnvelopedXML on a CRLF + attribute-tab document must produce valid XML that verifies cleanly.
+	signed, err := saml2.SignEnvelopedXML(raw, idpKP.key, idpKP.cert, saml2.SignatureRSASHA256, saml2.DigestAlgSHA256)
+	if err != nil {
+		t.Fatalf("SignEnvelopedXML(CRLF): %v", err)
+	}
+	signedDoc, err := saml2.ParseStrictXML(signed, 16384)
+	if err != nil {
+		t.Fatalf("ParseStrictXML(signed CRLF): %v", err)
+	}
+	if _, err := saml2.VerifyEnvelopedSignature(signedDoc.Root, []*saml2.X509Certificate{idpKP.cert}, saml2.DefaultAllowedSignatureAlgorithms()); err != nil {
+		t.Fatalf("VerifyEnvelopedSignature(signed CRLF): %v", err)
 	}
 }
