@@ -5,107 +5,201 @@ schema = 1
 [upstream]
 package = "scaler-tech/laravel-saml2"
 version = "2.7.2"
-commit = "765b4bb0c56c1fb13b14779e843cd935c5b2eb6a"     # the full commit SHA of that release
+commit = "765b4bb0c56c1fb13b14779e843cd935c5b2eb6a"
 license = "MIT"
 url = "https://github.com/scaler-tech/laravel-saml2"
 
 [fixtures]
-# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
-# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
 count = 34
 source = "github.com/bowerbird-si/laravel-rust-saml2@7cec6f1eb3949460985c1f256d4189ad69421bf0:conformance"
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "core"
 verified = 2026-12-14
-
-# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
-# row's status and tests for this port; the ids stay the owner's.
 
 [[ability]]
 id = "exclusive-c14n"
 upstream = "DOMNode::C14N(true, ...) Exclusive XML Canonicalization 1.0 (xml-exc-c14n# and WithComments)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceC14N/c14n-default-ns-simple",
+  "conformance_test.go::TestConformanceC14N/c14n-unused-ns-stripped",
+  "conformance_test.go::TestConformanceC14N/c14n-shadowed-prefix-rebound",
+  "conformance_test.go::TestConformanceC14N/c14n-default-ns-undeclare",
+  "conformance_test.go::TestConformanceC14N/c14n-inclusive-prefix-list",
+  "conformance_test.go::TestConformanceC14N/c14n-inclusive-default-prefix",
+  "conformance_test.go::TestConformanceC14N/c14n-duplicate-uri-distinct-prefixes",
+  "conformance_test.go::TestConformanceC14N/c14n-multi-ns-attribute-sorting",
+  "conformance_test.go::TestConformanceC14N/c14n-attr-escaping-ws-entities",
+  "conformance_test.go::TestConformanceC14N/c14n-text-escaping-and-cr",
+  "conformance_test.go::TestConformanceC14N/c14n-cdata-expanded",
+  "conformance_test.go::TestConformanceC14N/c14n-empty-elements-expanded",
+  "conformance_test.go::TestConformanceC14N/c14n-comments-omitted",
+  "conformance_test.go::TestConformanceC14N/c14n-comments-preserved",
+  "conformance_test.go::TestConformanceC14N/c14n-subtree-by-id-excludes-outer-unused-ns",
+  "conformance_test.go::TestConformanceC14N/c14n-subtree-by-id-with-prefix-list",
+  "conformance_test.go::TestConformanceC14N/c14n-sibling-ns-not-leaked",
+  "conformance_test.go::TestConformanceC14N/c14n-realistic-signed-info",
+  "security_test.go::TestC14NAndXMLDSigHardening",
+  "fuzz_test.go::FuzzStrictXMLAndC14N",
+]
 
 [[ability]]
 id = "xmldsig-enveloped-verification"
 upstream = "OneLogin\\Saml2\\Utils::validateSign() / Response signature verification (RSA-SHA256/384/512, ECDSA-SHA256/384)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceResponse/resp-rsa-sha256-assertion-signed",
+  "conformance_test.go::TestConformanceResponse/resp-rsa-sha384-assertion-signed",
+  "conformance_test.go::TestConformanceResponse/resp-rsa-sha512-assertion-signed",
+  "conformance_test.go::TestConformanceResponse/resp-rsa-sha256-message-signed",
+  "conformance_test.go::TestConformanceResponse/resp-rsa-sha256-dual-signed",
+  "security_test.go::TestXSW1Through8Corpus",
+  "security_test.go::TestC14NAndXMLDSigHardening",
+  "security_test.go::TestCrewjamServiceProviderHardening",
+]
 
 [[ability]]
 id = "algorithm-pinning-and-no-fingerprint-only"
 upstream = "OneLogin\\Saml2\\Settings security defaults (SHA-1 algorithms and certFingerprint-only validation)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Security hardening: unconditionally rejects SHA-1 (rsa-sha1, sha1), hmac-*, unknown algorithms, XPath/XSLT/inclusive-C14N transforms, <ds:Signature> schema deviations (<ds:Object>, extra or reordered children), RSA keys outside 2048-8192 bits, ASN.1 DER ECDSA signatures, and certFingerprint-only validation; fails closed when both WantAssertionsSigned and WantMessagesSigned are disabled."
+tests = [
+  "security_test.go::TestC14NAndXMLDSigHardening",
+  "security_test.go::TestKeyBoundsAndDERECDSARejection",
+  "security_test.go::TestCrewjamServiceProviderHardening",
+]
 
 [[ability]]
 id = "xsw-and-comment-splitting-defense"
 upstream = "OneLogin\\Saml2\\Response XML Signature Wrapping, duplicate ID, and comment-splitting checks"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Security hardening: rejects all DTD/entity declarations, non-XML-decl processing instructions, duplicate IDs across ID/Id/id/xml:id anywhere in the document, prefixes bound to an empty namespace, nesting deeper than 64 levels, quadratic namespace fanout, XML comments inside identity-bearing text elements, and any <Assertion> outside the single direct child of <Response>; extracts claims solely from the verified <Assertion> subtree."
+tests = [
+  "security_test.go::TestXSW1Through8Corpus",
+  "security_test.go::TestXMLParserHardening",
+  "security_test.go::TestCommentSplittingRejected",
+  "fuzz_test.go::FuzzProcessResponseXML",
+]
 
 [[ability]]
 id = "response-claim-and-attribute-extraction"
 upstream = "Slides\\Saml2\\Auth::acs(), Saml2User::getUserId(), getNameId(), getSessionIndex(), getAttributes(), getAttributesWithFriendlyName(), parseAttributes()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceResponse/resp-multivalued-attributes-and-friendly-names",
+  "security_test.go::TestProtocolConditionsAuthnStatementAndReplayCache",
+]
 
 [[ability]]
 id = "fail-closed-assertion-conditions"
 upstream = "OneLogin\\Saml2\\Response::isValid() Conditions handling (AudienceRestriction only; other conditions ignored)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Security hardening per SAML 2.0 Core §2.5.1.1: inspects every <saml:Conditions> child and attribute, evaluates AudienceRestriction, OneTimeUse, and ProxyRestriction with strict XML 1.0 §2.3 whitespace checks, and rejects any unknown condition (including <saml:Condition xsi:type=...>), unknown attribute, or stray character data."
+tests = [
+  "security_test.go::TestProtocolConditionsAuthnStatementAndReplayCache",
+]
 
 [[ability]]
 id = "unsolicited-response-in-response-to"
 upstream = "OneLogin\\Saml2\\Response::isValid() InResponseTo handling when no request ID is expected"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Security hardening: unsolicited (IdP-initiated) responses are disabled by default; when enabled, a Response or SubjectConfirmationData carrying an InResponseTo for another login is still rejected while RejectUnsolicitedResponsesWithInResponseTo is true (the default)."
+tests = [
+  "security_test.go::TestProtocolConditionsAuthnStatementAndReplayCache",
+]
 
 [[ability]]
 id = "encrypted-assertions"
-upstream = "OneLogin\\Saml2\\Response XML Encryption (`<saml:EncryptedAssertion>` and `<saml:EncryptedID>`)"
-status = "planned"
+upstream = "OneLogin\\Saml2\\Response XML Encryption (<saml:EncryptedAssertion> and <saml:EncryptedID>)"
+status = "diverged"
 core = false
+reason = "XML Encryption decryption is not implemented in 0.1.0; encrypted assertions and encrypted NameIDs fail closed with ErrEncryptedAssertionUnsupported and ErrEncryptedNameIDUnsupported rather than falling back to unsigned content."
+tests = [
+  "security_test.go::TestXSW1Through8Corpus/EncryptedAssertion_fails_closed",
+]
 
 [[ability]]
 id = "authn-request-and-bindings"
 upstream = "Slides\\Saml2\\Auth::login(), OneLogin\\Saml2\\AuthnRequest, HTTP-Redirect DEFLATE+Base64+RFC3986 and HTTP-POST"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceAuthnRequest/authn-default-redirect",
+  "conformance_test.go::TestConformanceAuthnRequest/authn-force-and-passive",
+  "conformance_test.go::TestConformanceAuthnRequest/authn-no-nameid-policy-no-authn-ctx",
+  "conformance_test.go::TestConformanceAuthnRequest/authn-custom-relay-state-and-special-chars",
+  "conformance_test.go::TestConformanceAuthnRequest/authn-multiple-authn-contexts",
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "example_test.go::Example",
+]
 
 [[ability]]
 id = "sp-metadata-generation"
 upstream = "Slides\\Saml2\\Auth::getMetadata(), OneLogin\\Saml2\\Metadata::builder(), addX509KeyDescriptors(), signMetadata()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "security_test.go::TestRedactionAndSanitization",
+  "example_test.go::Example",
+]
 
 [[ability]]
 id = "idp-metadata-parsing"
 upstream = "OneLogin\\Saml2\\IdPMetadataParser::parseXML() (entityID, SSO/SLO endpoints, rollover certs, NameIDFormat)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceMetadata/meta-standard-idp-single-cert",
+  "conformance_test.go::TestConformanceMetadata/meta-idp-cert-rollover-multi-signing",
+  "conformance_test.go::TestConformanceMetadata/meta-idp-signing-vs-encryption-certs",
+  "conformance_test.go::TestConformanceMetadata/meta-federation-entity-selection-by-id",
+  "conformance_test.go::TestConformanceMetadata/meta-preferred-post-binding-and-nameid",
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "fuzz_test.go::FuzzParseIDPMetadata",
+]
 
 [[ability]]
 id = "endpoint-url-validation"
 upstream = "OneLogin\\Saml2\\Settings endpoint URLs and IdPMetadataParser Location values (accepted without scheme checks)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Security hardening: SP and IdP endpoint URLs (including metadata Location/ResponseLocation) must be absolute scheme://host URLs without userinfo, fragments, or backslashes, and must use https unless the host is loopback or AllowInsecureHTTPEndpoints is set; errors name only the field and rule, never echoing rejected URLs."
+tests = [
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "fuzz_test.go::FuzzParseIDPMetadata",
+]
 
 [[ability]]
 id = "single-logout-slo"
 upstream = "Slides\\Saml2\\Auth::logout(), Auth::sls(), OneLogin\\Saml2\\LogoutRequest and LogoutResponse HTTP-Redirect signature verification"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Security hardening per SAML 2.0 Bindings §3.4.5.2: a signed HTTP-Redirect LogoutRequest or LogoutResponse requires a configured SP SLSURL and a matching Destination, and raw queries and binding parameters are size-checked before Base64, DEFLATE, or signature verification."
+tests = [
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "fuzz_test.go::FuzzParseAndVerifyRedirectQuery",
+]
 
 [[ability]]
 id = "relay-state-validation"
 upstream = "Saml2User::getIntendedUrl() (unvalidated RelayState redirect)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Security hardening: ValidateRelayState rejects empty values, control characters, surrounding whitespace, backslashes, protocol-relative URLs (//), non-HTTP(S) schemes, userinfo, and origins outside an explicit allowlist, returning the normalized URL."
+tests = [
+  "security_test.go::TestSLOBindingsZipBombAndRelayState",
+  "fuzz_test.go::FuzzValidateRelayState",
+]
 
 [[ability]]
 id = "laravel-service-provider-config-and-routes"
