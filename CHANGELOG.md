@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 ### Added
 
 - Pure-Go SAML 2.0 Service Provider core (`github.com/bowerbird-si/laravel-go-saml2`, package `saml2`) porting `scaler-tech/laravel-saml2` v2.7.2 and `onelogin/php-saml` v4.6.0, verified against 34 shared PHP 8.4 fixtures, an XSW 1–8 corpus, and 5 native Go fuzz targets.
