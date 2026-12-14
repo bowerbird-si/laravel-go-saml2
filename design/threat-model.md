@@ -108,8 +108,11 @@ validated so mistakes fail closed.
 - **Mitigation:** `ParseStrictXML` enforces `maxBytes` (default 256 KiB raw, 512 KiB inflated),
   then a lexical pre-scan (`xml.go::prescanStructure`) rejects nesting deeper than `MaxXMLDepth`
   (64) and cumulative namespace inheritance work above `MaxXMLNamespaceCopies` (262,144 bindings)
-  before any tree is built (`ErrXMLLimitExceeded`). The tree is capped at `DefaultMaxXMLNodes`
-  (50,000). The C14N renderer re-checks the depth independently.
+  before any tree is built (`ErrXMLLimitExceeded`). In-scope namespace resolution uses per-element
+  `nsFrame` hash maps chained across at most `MaxXMLDepth` (64) frames, and adjacent `CharData` /
+  CDATA chunks merge through a `strings.Builder` in linear O(N) time. The tree is capped at
+  `DefaultMaxXMLNodes` (50,000), and the C14N renderer checks depth and output budget on every
+  namespace and attribute write.
 - **Tests:** `security_test.go::TestXMLParserHardening`; `fuzz_test.go::FuzzStrictXMLAndC14N`.
 
 ### T6: Namespace confusion and parser differentials
@@ -355,10 +358,13 @@ validated so mistakes fail closed.
 - XML Encryption is unsupported in `v0.1.0`; IdPs that encrypt assertions fail closed.
 - Only Exclusive C14N is accepted for references and `SignedInfo`; IdPs signing with inclusive C14N
   or enveloped-only transforms are rejected fail-closed.
-- `Client.CrewjamServiceProvider()` delegates protocol evaluation to `crewjam/saml` when callers
-  use `crewjam/saml`'s own HTTP middleware, which uses global `saml.MaxClockSkew` and
-  `saml.MaxIssueDelay` defaults; callers who want per-client clock skew, strict `Conditions`, and
-  exact `ReplayCacheUntil` should use `saml2.Client` / `laravelsaml2.Auth` directly.
+- `Client.CrewjamServiceProvider()` returns `ErrConfiguration` if `WantMessagesSigned` is `true`
+  (since `crewjam/saml` accepts assertion-only signatures when Response is unsigned), wires
+  `ReplayCache` and `StrictSignatureVerifier` (enforcing `WantAssertionsSigned` and the single
+  direct-`<Assertion>` XSW invariant), and delegates remaining protocol checks to `crewjam/saml`
+  (which uses global `saml.MaxClockSkew`); callers who need `WantMessagesSigned`, per-client clock
+  skew, strict `Conditions`, and exact `ReplayCacheUntil` should use `saml2.Client` /
+  `laravelsaml2.Auth` directly.
 - Certificate expiry and revocation are not checked (pinned IdP keys, matching `php-saml`).
 - Go's garbage collector may retain copies of private key material in heap memory until reclaimed.
 

@@ -58,6 +58,33 @@ type Service struct {
 	config Config
 }
 
+// String returns a redacted representation of s.
+func (s *Service) String() string {
+	if s == nil {
+		return "laravelsaml2.Service{<nil>}"
+	}
+	return fmt.Sprintf("laravelsaml2.Service{Config:%s}", s.config.String())
+}
+
+// GoString returns a redacted Go-syntax representation of s.
+func (s *Service) GoString() string { return s.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (s *Service) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, s.String()) }
+
+// LogValue returns a redacted slog value.
+func (s *Service) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// MarshalJSON encodes only redacted service configuration metadata.
+func (s *Service) MarshalJSON() ([]byte, error) {
+	if s == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(struct {
+		Config Config `json:"config"`
+	}{s.config})
+}
+
 // NewService creates a Service backed by cfg.
 func NewService(cfg Config) *Service {
 	return &Service{config: cfg.clone()}

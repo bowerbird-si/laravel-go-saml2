@@ -24,6 +24,10 @@ func beginSSO(
 		return "", err
 	}
 	saveRequestID(login.ID)
+	if login.Binding == saml2.BindingHTTPPost {
+		// Render an auto-submitting POST form to login.PostBinding.ActionURL with login.PostBinding.SAMLMessage.
+		return login.PostBinding.ActionURL, nil
+	}
 	return login.RedirectURL, nil
 }
 
@@ -155,17 +159,21 @@ func startSPLogout(
 }
 
 func finishSPLogout(auth *laravelsaml2.Auth, rawHTTPQuery, expectedLogoutID string) error {
-	// Pass r.URL.RawQuery unmodified (never re-serialized url.Values).
+	// Pass r.URL.RawQuery unmodified (never re-serialized url.Values) and the stored LogoutRequestResult.ID.
 	_, err := auth.SLSResponse(rawHTTPQuery, expectedLogoutID)
 	return err
 }
 
-func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string) (string, error) {
+func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string, replayCache saml2.ReplayCache) (string, error) {
 	req, err := auth.SLSRequest(rawHTTPQuery)
 	if err != nil {
 		return "", err
 	}
-	// Destroy the local user session for req.NameID / req.SessionIndex here.
+	// Atomically record req.ID until req.ReplayCacheUntil (or attach ReplayCache on ClientConfig)
+	// before destroying the local session for req.NameID / req.SessionIndexes.
+	if err := replayCache.Consume("slo:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
+		return "", err
+	}
 	resp, err := auth.LogoutResponse(req.ID, req.RelayState, "")
 	if err != nil {
 		return "", err
@@ -176,6 +184,8 @@ func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string) (string, erro
 
 **Pitfalls:**
 - Signed HTTP-Redirect SLO requires `SPConfig.SLSURL` (`SAML2_SP_SLS_URL`) to be configured and to match the incoming message's `Destination` attribute exactly.
+- `SLSResponse` requires a non-empty `expectedLogoutID`, and both `SLSRequest` and `SLSResponse` enforce `IssueInstant` freshness (`DefaultMaxLogoutAge` + clock skew).
+- Only HTTP-Redirect SLO is supported in `v0.1.0`; configuring a POST-only IdP SLO binding returns `saml2.ErrInvalidBinding`.
 
 ## 5. Sign outgoing `AuthnRequest`, SLO, and SP metadata with an SP key
 

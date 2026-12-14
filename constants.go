@@ -93,6 +93,8 @@ const (
 	DefaultClockSkew = 180 * time.Second
 	// MaxClockSkew is the hard upper bound on allowed clock skew (600 seconds / 10 minutes).
 	MaxClockSkew = 600 * time.Second
+	// DefaultMaxLogoutAge is the maximum accepted age of an incoming LogoutRequest or LogoutResponse IssueInstant.
+	DefaultMaxLogoutAge = 15 * time.Minute
 
 	// DefaultMetadataValidSeconds is the default SP metadata validUntil offset (2 days).
 	DefaultMetadataValidSeconds int64 = 172_800

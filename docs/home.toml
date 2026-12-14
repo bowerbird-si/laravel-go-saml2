@@ -64,7 +64,10 @@ if err != nil {
 opts := saml2.DefaultAuthnRequestOptions()
 opts.RelayState = relayState
 login, err := client.BuildAuthnRequest(opts)
-// Store login.ID in the browser session, then redirect to login.RedirectURL.
+if err != nil {
+	return err
+}
+// Store login.ID in the browser session, then redirect to login.RedirectURL (or submit login.PostBinding for HTTP-POST).
 _ = metadataXML
 _ = login
 '''

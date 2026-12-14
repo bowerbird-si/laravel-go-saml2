@@ -123,12 +123,14 @@ func CanonicalizeNode(node *XMLNode, mode C14NMode, inclusivePrefixes []string, 
 	// Check every namespace URI currently in scope at node (including inherited ancestor declarations).
 	checked := make(map[string]struct{})
 	for s := node.scope; s != nil; s = s.parent {
-		if _, done := checked[s.prefix]; done {
-			continue
-		}
-		checked[s.prefix] = struct{}{}
-		if err := checkC14NNamespaceURI(s.prefix, s.uri); err != nil {
-			return nil, err
+		for prefix, uri := range s.decls {
+			if _, done := checked[prefix]; done {
+				continue
+			}
+			checked[prefix] = struct{}{}
+			if err := checkC14NNamespaceURI(prefix, uri); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -293,6 +295,9 @@ func renderC14NElement(node *XMLNode, ctx *c14nRenderCtx, parentScope *c14nScope
 		}
 		writeC14NAttrValue(out, ns.uri)
 		out.WriteByte('"')
+		if out.Len() > ctx.budget {
+			return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+		}
 	}
 
 	for _, a := range attrs {
@@ -301,6 +306,9 @@ func renderC14NElement(node *XMLNode, ctx *c14nRenderCtx, parentScope *c14nScope
 		out.WriteString(`="`)
 		writeC14NAttrValue(out, a.Value)
 		out.WriteByte('"')
+		if out.Len() > ctx.budget {
+			return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+		}
 	}
 
 	out.WriteByte('>')

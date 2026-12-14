@@ -217,12 +217,30 @@ func (c Config) ToClientConfig() (saml2.ClientConfig, error) {
 	return cfg, nil
 }
 
+// HasPartialConfig reports whether some SP/IdP SAML2_* fields are populated without a complete
+// configuration (used by Package.Register to fail closed on partial migrations).
+func (c Config) HasPartialConfig() bool {
+	if c.IsConfigured() {
+		return false
+	}
+	return strings.TrimSpace(c.SPEntityID) != "" ||
+		strings.TrimSpace(c.SPACSURL) != "" ||
+		strings.TrimSpace(c.SPSLSURL) != "" ||
+		strings.TrimSpace(c.SPX509Cert) != "" ||
+		!c.SPPrivateKey.IsEmpty() ||
+		strings.TrimSpace(c.IDPEntityID) != "" ||
+		strings.TrimSpace(c.IDPSSOURL) != "" ||
+		strings.TrimSpace(c.IDPSLOURL) != "" ||
+		strings.TrimSpace(c.IDPSLOResponseURL) != "" ||
+		len(c.IDPX509Certs) > 0
+}
+
 func (c Config) clone() Config {
 	out := c
 	out.IDPX509Certs = slices.Clone(c.IDPX509Certs)
 	out.DisplayNameAttributes = slices.Clone(c.DisplayNameAttributes)
 	if c.ClientConfigOverride != nil {
-		copyCfg := *c.ClientConfigOverride
+		copyCfg := c.ClientConfigOverride.Clone()
 		out.ClientConfigOverride = &copyCfg
 	}
 	return out
@@ -232,8 +250,10 @@ func (c Config) clone() Config {
 func (c Config) String() string {
 	return fmt.Sprintf(
 		"laravelsaml2.Config{SPEntityID:%q, SPACSURL:%q, SPSLSURL:%q, HasSPCert:%t, SPPrivateKey:%s, IDPEntityID:%q, IDPSSOURL:%q, IDPCertsCount:%d, WantAssertionsSigned:%t, WantMessagesSigned:%t, ClockSkew:%s}",
-		c.SPEntityID, c.SPACSURL, c.SPSLSURL, strings.TrimSpace(c.SPX509Cert) != "", redactedMarker,
-		c.IDPEntityID, c.IDPSSOURL, len(c.IDPX509Certs), c.WantAssertionsSigned, c.WantMessagesSigned, c.ClockSkew,
+		sanitizeConfigField(c.SPEntityID), sanitizeConfigField(c.SPACSURL), sanitizeConfigField(c.SPSLSURL),
+		strings.TrimSpace(c.SPX509Cert) != "", redactedMarker,
+		sanitizeConfigField(c.IDPEntityID), sanitizeConfigField(c.IDPSSOURL), len(c.IDPX509Certs),
+		c.WantAssertionsSigned, c.WantMessagesSigned, c.ClockSkew,
 	)
 }
 
@@ -261,10 +281,37 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		WantMessagesSigned   bool   `json:"want_messages_signed"`
 		ClockSkewSeconds     int64  `json:"clock_skew_seconds"`
 	}{
-		c.SPEntityID, c.SPACSURL, c.SPSLSURL, strings.TrimSpace(c.SPX509Cert) != "", redactedMarker,
-		c.IDPEntityID, c.IDPSSOURL, len(c.IDPX509Certs), c.WantAssertionsSigned, c.WantMessagesSigned,
-		int64(c.ClockSkew / time.Second),
+		sanitizeConfigField(c.SPEntityID), sanitizeConfigField(c.SPACSURL), sanitizeConfigField(c.SPSLSURL),
+		strings.TrimSpace(c.SPX509Cert) != "", redactedMarker,
+		sanitizeConfigField(c.IDPEntityID), sanitizeConfigField(c.IDPSSOURL), len(c.IDPX509Certs),
+		c.WantAssertionsSigned, c.WantMessagesSigned, int64(c.ClockSkew / time.Second),
 	})
+}
+
+func sanitizeConfigField(raw string) string {
+	// Mask URL userinfo if present and strip ASCII control chars before logging/formatting.
+	if schemeIdx := strings.Index(raw, "://"); schemeIdx > 0 {
+		rest := raw[schemeIdx+3:]
+		endAuth := strings.IndexAny(rest, "/?#")
+		auth := rest
+		suffix := ""
+		if endAuth >= 0 {
+			auth = rest[:endAuth]
+			suffix = rest[endAuth:]
+		}
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			raw = raw[:schemeIdx+3] + "***@" + auth[at+1:] + suffix
+		}
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (c *Config) readFrom(env *config.Env) error {
@@ -336,6 +383,19 @@ func (c *Config) readFrom(env *config.Env) error {
 				return &saml2.Error{Kind: saml2.ErrConfiguration, Detail: fmt.Sprintf("%s: %s", b.key, err)}
 			}
 			*b.target = val
+		}
+	}
+
+	if raw, ok := env.Lookup("SAML2_AUTOLOAD_METADATA"); ok {
+		enabled, err := parseEnvBool(raw)
+		if err != nil {
+			return &saml2.Error{Kind: saml2.ErrConfiguration, Detail: fmt.Sprintf("SAML2_AUTOLOAD_METADATA: %s", err)}
+		}
+		if enabled {
+			return &saml2.Error{
+				Kind:   saml2.ErrConfiguration,
+				Detail: "SAML2_AUTOLOAD_METADATA is not supported; fetch IdP metadata over HTTPS explicitly and import it via saml2.ParseIDPMetadata or configure SAML2_IDP_ENTITYID, SAML2_IDP_SSO, and SAML2_IDP_CERTS",
+			}
 		}
 	}
 

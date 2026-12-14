@@ -57,6 +57,9 @@ type IDPMetadataParseOptions struct {
 	DesiredNameIDFormat string
 	// MaxBytes is the maximum allowed metadata XML size in bytes (defaults to DefaultMaxPayloadBytes).
 	MaxBytes int
+	// AllowInsecureHTTPEndpoints permits plain http:// on non-loopback endpoint hosts (default false;
+	// loopback hosts are always allowed).
+	AllowInsecureHTTPEndpoints bool
 }
 
 // DefaultIDPMetadataParseOptions returns default metadata parse options (HTTP-Redirect preference).
@@ -125,11 +128,11 @@ func ParseIDPMetadataWithOptions(rawXML string, opts IDPMetadataParseOptions) (*
 	wantSignedAttr := idpDesc.AttrValue("WantAuthnRequestsSigned")
 	wantSigned := wantSignedAttr == "true" || wantSignedAttr == "1"
 
-	ssoServices, err := parseMetadataEndpoints(idpDesc, "SingleSignOnService")
+	ssoServices, err := parseMetadataEndpoints(idpDesc, "SingleSignOnService", opts.AllowInsecureHTTPEndpoints)
 	if err != nil {
 		return nil, err
 	}
-	sloServices, err := parseMetadataEndpoints(idpDesc, "SingleLogoutService")
+	sloServices, err := parseMetadataEndpoints(idpDesc, "SingleLogoutService", opts.AllowInsecureHTTPEndpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +214,7 @@ func ParseIDPMetadataWithOptions(rawXML string, opts IDPMetadataParseOptions) (*
 	}, nil
 }
 
-func parseMetadataEndpoints(idpDesc *XMLNode, localName string) ([]MetadataEndpoint, error) {
+func parseMetadataEndpoints(idpDesc *XMLNode, localName string, allowInsecureHTTP bool) ([]MetadataEndpoint, error) {
 	var endpoints []MetadataEndpoint
 	for _, ep := range idpDesc.DirectChildren(NSMD, localName) {
 		binding, hasBinding := ep.Attr("Binding")
@@ -227,11 +230,11 @@ func parseMetadataEndpoints(idpDesc *XMLNode, localName string) ([]MetadataEndpo
 		respLoc := strings.TrimSpace(ep.AttrValue("ResponseLocation"))
 
 		// Name the field and violated rule only: never echo the URL (which may carry credentials).
-		if why := endpointURLViolation(location, true); why != "" {
+		if why := endpointURLViolation(location, allowInsecureHTTP); why != "" {
 			return nil, newErrorf(ErrInvalidMetadata, "<md:%s> Location %s", localName, why)
 		}
 		if respLoc != "" {
-			if why := endpointURLViolation(respLoc, true); why != "" {
+			if why := endpointURLViolation(respLoc, allowInsecureHTTP); why != "" {
 				return nil, newErrorf(ErrInvalidMetadata, "<md:%s> ResponseLocation %s", localName, why)
 			}
 		}

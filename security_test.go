@@ -635,8 +635,15 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 		cfg.Security.SignMetadata = true
 	})
 
-	// Signed SP metadata roundtrip.
-	metaXML, err := client.BuildSPMetadata()
+	// Signed SP metadata roundtrip + verify advertised NameIDFormat, entityID, ACS, SLS.
+	spEmailClient := newTestClient(t, []*saml2.X509Certificate{idpKP.cert}, func(cfg *saml2.ClientConfig) {
+		cfg.SP.NameIDFormat = saml2.NameIDEmailAddress
+		cfg.SP.Certificate = spKP.cert
+		cfg.SP.PrivateKey = spKP.key
+		cfg.Security.SignatureAlgorithm = saml2.SignatureECDSASHA256
+		cfg.Security.SignMetadata = true
+	})
+	metaXML, err := spEmailClient.BuildSPMetadata()
 	if err != nil {
 		t.Fatalf("BuildSPMetadata: %v", err)
 	}
@@ -647,8 +654,28 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 	if _, err := saml2.VerifyEnvelopedSignature(mdoc.Root, []*saml2.X509Certificate{spKP.cert}, saml2.DefaultAllowedSignatureAlgorithms()); err != nil {
 		t.Fatalf("verify signed SP metadata: %v", err)
 	}
+	if mdoc.Root.AttrValue("entityID") != testSPEntityID {
+		t.Errorf("SP metadata entityID = %q, want %q", mdoc.Root.AttrValue("entityID"), testSPEntityID)
+	}
+	spDescs := mdoc.Root.DirectChildren(saml2.NSMD, "SPSSODescriptor")
+	if len(spDescs) != 1 {
+		t.Fatalf("expected 1 SPSSODescriptor, got %d", len(spDescs))
+	}
+	nidNodes := spDescs[0].DirectChildren(saml2.NSMD, "NameIDFormat")
+	if len(nidNodes) != 1 {
+		t.Fatalf("expected 1 NameIDFormat in SP metadata, got %d", len(nidNodes))
+	}
+	if nidTxt, _ := saml2.StrictElementText(nidNodes[0], "md:NameIDFormat"); nidTxt != saml2.NameIDEmailAddress {
+		t.Errorf("SP metadata NameIDFormat = %q, want %q", nidTxt, saml2.NameIDEmailAddress)
+	}
+	if acsNodes := spDescs[0].DirectChildren(saml2.NSMD, "AssertionConsumerService"); len(acsNodes) != 1 || acsNodes[0].AttrValue("Location") != testSPACSURL {
+		t.Errorf("SP metadata ACS mismatch")
+	}
+	if slsNodes := spDescs[0].DirectChildren(saml2.NSMD, "SingleLogoutService"); len(slsNodes) != 1 || slsNodes[0].AttrValue("Location") != testSPSLSURL {
+		t.Errorf("SP metadata SLS mismatch")
+	}
 
-	// Signed AuthnRequest (POST & Redirect).
+	// Signed AuthnRequest (both HTTP-Redirect AND HTTP-POST enveloped signature).
 	authn, err := client.BuildAuthnRequest(saml2.DefaultAuthnRequestOptions())
 	if err != nil {
 		t.Fatalf("BuildAuthnRequest: %v", err)
@@ -657,8 +684,84 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 	if _, err := saml2.ParseAndVerifyRedirectQuery(u.RawQuery, "SAMLRequest", true, []*saml2.X509Certificate{spKP.cert}, saml2.DefaultAllowedSignatureAlgorithms(), saml2.DefaultMaxPayloadBytes, saml2.DefaultMaxInflatedBytes); err != nil {
 		t.Fatalf("verify signed AuthnRequest redirect: %v", err)
 	}
+	decodedPostAuthn, err := base64.StdEncoding.DecodeString(authn.PostBinding.SAMLMessage)
+	if err != nil {
+		t.Fatalf("decode signed POST AuthnRequest: %v", err)
+	}
+	postAuthnDoc, err := saml2.ParseStrictXMLDefault(string(decodedPostAuthn))
+	if err != nil {
+		t.Fatalf("parse signed POST AuthnRequest: %v", err)
+	}
+	if _, err := saml2.VerifyEnvelopedSignature(postAuthnDoc.Root, []*saml2.X509Certificate{spKP.cert}, saml2.DefaultAllowedSignatureAlgorithms()); err != nil {
+		t.Fatalf("verify signed POST AuthnRequest enveloped signature: %v", err)
+	}
 
-	// Signed LogoutRequest roundtrip (IdP -> SP).
+	// Outbound LogoutRequest & LogoutResponse must target distinct IdP SLO/SLOResponse destinations (never SP SLSURL).
+	sloClient := newTestClient(t, []*saml2.X509Certificate{idpKP.cert}, func(cfg *saml2.ClientConfig) {
+		cfg.SP.SLSURL = "https://sp-distinct.example.com/saml2/sls"
+		cfg.IDP.SLOURL = "https://idp-distinct.example.com/slo-req"
+		cfg.IDP.SLOResponseURL = "https://idp-distinct.example.com/slo-resp"
+		cfg.SP.Certificate = spKP.cert
+		cfg.SP.PrivateKey = spKP.key
+		cfg.Security.SignatureAlgorithm = saml2.SignatureECDSASHA256
+		cfg.Security.LogoutRequestsSigned = true
+		cfg.Security.LogoutResponsesSigned = true
+	})
+	outLR, err := sloClient.BuildLogoutRequest(saml2.LogoutRequestOptions{NameID: "alice@example.com", SessionIndex: "_s1"})
+	if err != nil {
+		t.Fatalf("BuildLogoutRequest: %v", err)
+	}
+	outLRDoc, err := saml2.ParseStrictXMLDefault(outLR.XML)
+	if err != nil || outLRDoc.Root.AttrValue("Destination") != "https://idp-distinct.example.com/slo-req" {
+		t.Errorf("outbound LogoutRequest Destination mismatch: got %q err=%v", outLRDoc.Root.AttrValue("Destination"), err)
+	}
+	if !strings.HasPrefix(outLR.RedirectURL, "https://idp-distinct.example.com/slo-req?") {
+		t.Errorf("outbound LogoutRequest RedirectURL target mismatch: %q", outLR.RedirectURL)
+	}
+	outLResp, err := sloClient.BuildLogoutResponse("_req_in_1", "/done", "")
+	if err != nil {
+		t.Fatalf("BuildLogoutResponse: %v", err)
+	}
+	outLRespDoc, err := saml2.ParseStrictXMLDefault(outLResp.XML)
+	if err != nil || outLRespDoc.Root.AttrValue("Destination") != "https://idp-distinct.example.com/slo-resp" {
+		t.Errorf("outbound LogoutResponse Destination mismatch: got %q err=%v", outLRespDoc.Root.AttrValue("Destination"), err)
+	}
+
+	// POST-only IdP imported from metadata: BuildAuthnRequest selects HTTP-POST (no RedirectURL) and SLO rejects unsupported POST SLO binding.
+	postOnlyMetaXML := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" xmlns:ds="` + saml2.NSDS + `" entityID="https://post-only.example.com/idp">` +
+		`<md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `">` +
+		`<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` + idpKP.cert.Base64() + `</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>` +
+		`<md:SingleSignOnService Binding="` + saml2.BindingHTTPPost + `" Location="https://post-only.example.com/sso-post"/>` +
+		`<md:SingleLogoutService Binding="` + saml2.BindingHTTPPost + `" Location="https://post-only.example.com/slo-post"/>` +
+		`</md:IDPSSODescriptor></md:EntityDescriptor>`
+	postMeta, err := saml2.ParseIDPMetadata(postOnlyMetaXML)
+	if err != nil {
+		t.Fatalf("ParseIDPMetadata post-only: %v", err)
+	}
+	postIDP, err := saml2.IDPConfigFromMetadata(postMeta)
+	if err != nil {
+		t.Fatalf("IDPConfigFromMetadata post-only: %v", err)
+	}
+	postClient, err := saml2.NewClient(saml2.NewClientConfig(saml2.NewSPConfig(testSPEntityID, testSPACSURL), postIDP))
+	if err != nil {
+		t.Fatalf("NewClient post-only: %v", err)
+	}
+	postAuthn, err := postClient.BuildAuthnRequest(saml2.DefaultAuthnRequestOptions())
+	if err != nil {
+		t.Fatalf("BuildAuthnRequest post-only: %v", err)
+	}
+	if postAuthn.Binding != saml2.BindingHTTPPost || postAuthn.RedirectURL != "" || postAuthn.PostBinding.ActionURL != "https://post-only.example.com/sso-post" {
+		t.Errorf("POST-only IdP AuthnRequest mismatch: binding=%q redirect=%q action=%q", postAuthn.Binding, postAuthn.RedirectURL, postAuthn.PostBinding.ActionURL)
+	}
+	if _, err := postClient.BuildLogoutRequest(saml2.LogoutRequestOptions{NameID: "alice@example.com"}); !errors.Is(err, saml2.ErrInvalidBinding) {
+		t.Errorf("expected ErrInvalidBinding for POST-only SLO IdP, got %v", err)
+	}
+
+	// Signed LogoutRequest roundtrip (IdP -> SP) + replay cache + IssueInstant freshness.
+	sloReplay := saml2.NewMemoryReplayCacheWithClock(func() time.Time { return time.Unix(testNowUnix, 0).UTC() })
+	replaySLOClient := newTestClient(t, []*saml2.X509Certificate{idpKP.cert}, func(cfg *saml2.ClientConfig) {
+		cfg.ReplayCache = sloReplay
+	})
 	logoutXML := fmt.Sprintf(
 		`<samlp:LogoutRequest xmlns:samlp="%s" xmlns:saml="%s" ID="_slo_1" Version="2.0" IssueInstant="%s" Destination="%s">`+
 			`<saml:Issuer>%s</saml:Issuer><saml:NameID>alice@example.com</saml:NameID><samlp:SessionIndex>_sess_1</samlp:SessionIndex></samlp:LogoutRequest>`,
@@ -670,9 +773,42 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 		t.Fatalf("BuildRedirectURL: %v", err)
 	}
 	su, _ := url.Parse(sloRedirect)
-	parsedSLO, err := client.ProcessLogoutRequestRedirectAt(su.RawQuery, testNowUnix)
-	if err != nil || parsedSLO.NameID != "alice@example.com" || parsedSLO.RelayState != "/signed-out" {
+	parsedSLO, err := replaySLOClient.ProcessLogoutRequestRedirectAt(su.RawQuery, testNowUnix)
+	if err != nil || parsedSLO.NameID != "alice@example.com" || parsedSLO.RelayState != "/signed-out" || parsedSLO.ReplayCacheUntil <= testNowUnix {
 		t.Fatalf("ProcessLogoutRequestRedirectAt failed: parsed=%v err=%v", parsedSLO, err)
+	}
+	// Replaying the same LogoutRequest must fail when ReplayCache is wired.
+	if _, err := replaySLOClient.ProcessLogoutRequestRedirectAt(su.RawQuery, testNowUnix); !errors.Is(err, saml2.ErrAssertionReplayed) {
+		t.Errorf("expected ErrAssertionReplayed on replayed LogoutRequest, got %v", err)
+	}
+	// Stale LogoutRequest (> DefaultMaxLogoutAge + skew) rejected.
+	staleLogoutXML := fmt.Sprintf(
+		`<samlp:LogoutRequest xmlns:samlp="%s" xmlns:saml="%s" ID="_slo_stale" Version="2.0" IssueInstant="%s" Destination="%s">`+
+			`<saml:Issuer>%s</saml:Issuer><saml:NameID>alice@example.com</saml:NameID></samlp:LogoutRequest>`,
+		saml2.NSSAMLP, saml2.NSSAML, saml2.FormatSAMLTimestamp(testNowUnix-3600), testSPSLSURL, testIDPEntityID,
+	)
+	staleURL, _ := saml2.BuildRedirectURL(testSPSLSURL, "SAMLRequest", staleLogoutXML, nil, idpKP.key, saml2.SignatureRSASHA256)
+	staleU, _ := url.Parse(staleURL)
+	if _, err := client.ProcessLogoutRequestRedirectAt(staleU.RawQuery, testNowUnix); !errors.Is(err, saml2.ErrAssertionExpired) {
+		t.Errorf("expected ErrAssertionExpired for stale LogoutRequest, got %v", err)
+	}
+
+	// LogoutResponse requires non-empty expectedInResponseTo and fresh IssueInstant.
+	logoutRespXML := fmt.Sprintf(
+		`<samlp:LogoutResponse xmlns:samlp="%s" xmlns:saml="%s" ID="_sloresp_1" Version="2.0" IssueInstant="%s" Destination="%s" InResponseTo="_lr_1">`+
+			`<saml:Issuer>%s</saml:Issuer><samlp:Status><samlp:StatusCode Value="%s"/></samlp:Status></samlp:LogoutResponse>`,
+		saml2.NSSAMLP, saml2.NSSAML, saml2.FormatSAMLTimestamp(testNowUnix), testSPSLSURL, testIDPEntityID, saml2.StatusSuccess,
+	)
+	lrRespURL, _ := saml2.BuildRedirectURL(testSPSLSURL, "SAMLResponse", logoutRespXML, nil, idpKP.key, saml2.SignatureRSASHA256)
+	lrrU, _ := url.Parse(lrRespURL)
+	if _, err := client.ProcessLogoutResponseRedirectAt(lrrU.RawQuery, "", testNowUnix); !errors.Is(err, saml2.ErrInvalidInResponseTo) {
+		t.Errorf("expected ErrInvalidInResponseTo when expectedInResponseTo is empty, got %v", err)
+	}
+	if _, err := client.ProcessLogoutResponseRedirectAt(lrrU.RawQuery, "_lr_1", testNowUnix); err != nil {
+		t.Errorf("expected valid LogoutResponse to succeed, got %v", err)
+	}
+	if _, err := client.ProcessLogoutResponseRedirectAt(lrrU.RawQuery, "_lr_1", testNowUnix+3600); !errors.Is(err, saml2.ErrAssertionExpired) {
+		t.Errorf("expected ErrAssertionExpired for stale LogoutResponse, got %v", err)
 	}
 
 	// Signed LogoutRequest missing Destination must fail (SAML Bindings §3.4.5.2).
@@ -724,6 +860,26 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 		if _, err := saml2.ValidateRelayState(badRS, []string{"https://app.example.com"}); !errors.Is(err, saml2.ErrInvalidRelayState) {
 			t.Errorf("expected ErrInvalidRelayState for %q, got %v", badRS, err)
 		}
+	}
+
+	// Metadata rejects non-loopback http:// by default on BOTH Location and ResponseLocation,
+	// allows loopback http://localhost, and allows non-loopback http:// only with explicit opt-in.
+	httpLocMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="http://idp.example.com/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
+	if _, err := saml2.ParseIDPMetadata(httpLocMeta); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ParseIDPMetadata to reject non-loopback http:// Location by default, got %v", err)
+	}
+	httpRespLocMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleLogoutService Binding="` + saml2.BindingHTTPRedirect + `" Location="https://idp.example.com/slo" ResponseLocation="http://idp.example.com/slo-resp"/></md:IDPSSODescriptor></md:EntityDescriptor>`
+	if _, err := saml2.ParseIDPMetadata(httpRespLocMeta); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ParseIDPMetadata to reject non-loopback http:// ResponseLocation by default, got %v", err)
+	}
+	optAllowHTTP := saml2.DefaultIDPMetadataParseOptions()
+	optAllowHTTP.AllowInsecureHTTPEndpoints = true
+	if _, err := saml2.ParseIDPMetadataWithOptions(httpLocMeta, optAllowHTTP); err != nil {
+		t.Errorf("expected ParseIDPMetadataWithOptions(AllowInsecureHTTPEndpoints=true) to accept http://, got %v", err)
+	}
+	localhostMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="http://localhost:8080/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
+	if _, err := saml2.ParseIDPMetadata(localhostMeta); err != nil {
+		t.Errorf("expected ParseIDPMetadata to allow http://localhost, got %v", err)
 	}
 
 	// Metadata rejects script endpoints and invalid KeyDescriptor use without echoing URL credentials.
@@ -793,6 +949,91 @@ func TestCrewjamServiceProviderHardening(t *testing.T) {
 		t.Fatalf("unexpected crewjam assertion NameID")
 	}
 
+	// Verify policy & replay parity across native Client and CrewjamServiceProvider using PHP fixtures.
+	type respCase struct {
+		ID    string `json:"id"`
+		Input struct {
+			InResponseTo string `json:"in_response_to"`
+		} `json:"input"`
+		Expected struct {
+			SPEntityID         string `json:"sp_entity_id"`
+			SPACSURL           string `json:"sp_acs_url"`
+			IDPEntityID        string `json:"idp_entity_id"`
+			IDPCertPEM         string `json:"idp_cert_pem"`
+			NowUnixSecs        int64  `json:"now_unix_secs"`
+			SAMLResponseBase64 string `json:"saml_response_base64"`
+			NameID             string `json:"name_id"`
+		} `json:"expected"`
+	}
+	loadCase := func(idx int) respCase {
+		var rc respCase
+		if err := json.Unmarshal(respFile.Cases[idx], &rc); err != nil {
+			t.Fatalf("unmarshal fixture %d: %v", idx, err)
+		}
+		return rc
+	}
+
+	// 1. WantMessagesSigned=true cannot be enforced by crewjam/saml -> CrewjamServiceProvider fails closed.
+	msgSignedCfg := saml2.NewClientConfig(spCfg, idpCfg)
+	msgSignedCfg.Security.WantAssertionsSigned = false
+	msgSignedCfg.Security.WantMessagesSigned = true
+	msgSignedClient, err := saml2.NewClient(msgSignedCfg)
+	if err != nil {
+		t.Fatalf("NewClient WantMessagesSigned: %v", err)
+	}
+	if _, err := msgSignedClient.CrewjamServiceProvider(); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration when bridging WantMessagesSigned=true, got %v", err)
+	}
+	bothSignedCfg := saml2.NewClientConfig(spCfg, idpCfg)
+	bothSignedCfg.Security.WantAssertionsSigned = true
+	bothSignedCfg.Security.WantMessagesSigned = true
+	bothSignedClient, _ := saml2.NewClient(bothSignedCfg)
+	if _, err := bothSignedClient.CrewjamServiceProvider(); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration when bridging WantMessagesSigned=true && WantAssertionsSigned=true, got %v", err)
+	}
+
+	// 2. Default policy (WantAssertionsSigned=true, WantMessagesSigned=false):
+	//    - Message-signed-only fixture (case 3) MUST be rejected by BOTH native Client and CrewjamServiceProvider.
+	//    - Dual-signed fixture (case 4) MUST be accepted by BOTH.
+	//    - ReplayCache configured on ClientConfig MUST reject replays on BOTH.
+	msgOnlyCase := loadCase(3)
+	msgOnlyXML, _ := base64.StdEncoding.DecodeString(msgOnlyCase.Expected.SAMLResponseBase64)
+	if _, err := client.ProcessResponseAt(msgOnlyCase.Expected.SAMLResponseBase64, msgOnlyCase.Input.InResponseTo, msgOnlyCase.Expected.NowUnixSecs); !errors.Is(err, saml2.ErrSignatureMissing) {
+		t.Errorf("native Client should reject message-only signed fixture under WantAssertionsSigned=true, got %v", err)
+	}
+	if _, err := cjSP.ParseXMLResponse(msgOnlyXML, []string{msgOnlyCase.Input.InResponseTo}, *acsURL); err == nil {
+		t.Errorf("CrewjamServiceProvider must reject message-only signed fixture under WantAssertionsSigned=true")
+	}
+
+	dualCase := loadCase(4)
+	dualXML, _ := base64.StdEncoding.DecodeString(dualCase.Expected.SAMLResponseBase64)
+	nativeReplay := saml2.NewMemoryReplayCacheWithClock(func() time.Time { return time.Unix(dualCase.Expected.NowUnixSecs, 0).UTC() })
+	nativeCfg := saml2.NewClientConfig(spCfg, idpCfg)
+	nativeCfg.ReplayCache = nativeReplay
+	nativeReplayClient, _ := saml2.NewClient(nativeCfg)
+	if _, err := nativeReplayClient.ProcessResponseAt(dualCase.Expected.SAMLResponseBase64, dualCase.Input.InResponseTo, dualCase.Expected.NowUnixSecs); err != nil {
+		t.Fatalf("native Client failed on dual-signed fixture: %v", err)
+	}
+	if _, err := nativeReplayClient.ProcessResponseAt(dualCase.Expected.SAMLResponseBase64, dualCase.Input.InResponseTo, dualCase.Expected.NowUnixSecs); !errors.Is(err, saml2.ErrAssertionReplayed) {
+		t.Errorf("native Client failed to block replay: %v", err)
+	}
+
+	cjReplay := saml2.NewMemoryReplayCacheWithClock(func() time.Time { return time.Unix(dualCase.Expected.NowUnixSecs, 0).UTC() })
+	cjCfg := saml2.NewClientConfig(spCfg, idpCfg)
+	cjCfg.ReplayCache = cjReplay
+	cjReplayClient, _ := saml2.NewClient(cjCfg)
+	cjReplaySP, err := cjReplayClient.CrewjamServiceProvider()
+	if err != nil {
+		t.Fatalf("CrewjamServiceProvider with ReplayCache: %v", err)
+	}
+	cjReplaySP.Clock = dsig.NewFakeClockAt(time.Unix(dualCase.Expected.NowUnixSecs, 0).UTC())
+	if _, err := cjReplaySP.ParseXMLResponse(dualXML, []string{dualCase.Input.InResponseTo}, *acsURL); err != nil {
+		t.Fatalf("CrewjamServiceProvider failed on dual-signed fixture: %v", err)
+	}
+	if _, err := cjReplaySP.ParseXMLResponse(dualXML, []string{dualCase.Input.InResponseTo}, *acsURL); err == nil {
+		t.Errorf("CrewjamServiceProvider must reject replayed assertion when ClientConfig.ReplayCache is set")
+	}
+
 	// Wrong InResponseTo rejected.
 	if _, err := cjSP.ParseXMLResponse(rawXML, []string{"_wrong_id"}, *acsURL); err == nil {
 		t.Errorf("CrewjamServiceProvider accepted wrong InResponseTo")
@@ -830,14 +1071,85 @@ func TestRedactionAndSanitization(t *testing.T) {
 		NameID:       "sensitive-user@example.com",
 		SessionIndex: "secret-session-index",
 		Attributes:   map[string][]string{"email": {"sensitive-user@example.com"}},
+		RawXML:       "<saml:Assertion>raw-secret-assertion-xml</saml:Assertion>",
 	}
-	for _, rendered := range []string{assertion.String(), fmt.Sprintf("%+v", assertion), assertion.LogValue().String()} {
-		if strings.Contains(rendered, "sensitive-user") || strings.Contains(rendered, "secret-session-index") {
+	for _, rendered := range []string{assertion.String(), fmt.Sprintf("%+v", assertion), fmt.Sprintf("%#v", &assertion), assertion.LogValue().String()} {
+		if strings.Contains(rendered, "sensitive-user") || strings.Contains(rendered, "secret-session-index") || strings.Contains(rendered, "raw-secret-assertion-xml") {
 			t.Errorf("Assertion PII leaked into %q", rendered)
 		}
 	}
-	if jb, _ := json.Marshal(assertion); strings.Contains(string(jb), "sensitive-user") {
-		t.Errorf("Assertion PII leaked into JSON %s", string(jb))
+	for _, jb := range [][]byte{mustMarshalJSON(t, assertion), mustMarshalJSON(t, &assertion)} {
+		if strings.Contains(string(jb), "sensitive-user") || strings.Contains(string(jb), "raw-secret-assertion-xml") {
+			t.Errorf("Assertion PII leaked into JSON %s", string(jb))
+		}
+	}
+
+	// AuthnRequestOptions and LogoutRequestOptions redact NameID, SessionIndex, and RelayState in both value and pointer JSON.
+	authnOpts := saml2.AuthnRequestOptions{
+		RelayState:     "https://sp.example.com/secret-return?tok=xyz",
+		NameIDValueReq: "secret-login-hint@example.com",
+		RequestID:      "_req_redacted",
+	}
+	for _, jb := range [][]byte{mustMarshalJSON(t, authnOpts), mustMarshalJSON(t, &authnOpts)} {
+		if strings.Contains(string(jb), "secret-return") || strings.Contains(string(jb), "secret-login-hint") {
+			t.Errorf("AuthnRequestOptions leaked sensitive values into JSON: %s", string(jb))
+		}
+	}
+	logoutOpts := saml2.LogoutRequestOptions{
+		NameID:       "secret-logout-user@example.com",
+		SessionIndex: "secret-logout-session",
+		RelayState:   "/secret-logout-return",
+		RequestID:    "_lr_redacted",
+	}
+	for _, jb := range [][]byte{mustMarshalJSON(t, logoutOpts), mustMarshalJSON(t, &logoutOpts)} {
+		if strings.Contains(string(jb), "secret-logout-user") || strings.Contains(string(jb), "secret-logout-session") || strings.Contains(string(jb), "secret-logout-return") {
+			t.Errorf("LogoutRequestOptions leaked sensitive values into JSON: %s", string(jb))
+		}
+	}
+
+	// ClientConfig and *Client redact key material across fmt, slog, and JSON.
+	spCfg := saml2.NewSPConfig(testSPEntityID, testSPACSURL)
+	spCfg.PrivateKey = kp.key
+	clientCfg := saml2.NewClientConfig(spCfg, saml2.NewIDPConfig(testIDPEntityID, testIDPSSOURL, []*saml2.X509Certificate{kp.cert}))
+	cl, err := saml2.NewClient(clientCfg)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	for _, rendered := range []string{
+		clientCfg.String(), fmt.Sprintf("%#v", clientCfg), clientCfg.LogValue().String(), string(mustMarshalJSON(t, clientCfg)),
+		cl.String(), fmt.Sprintf("%#v", cl), cl.LogValue().String(), string(mustMarshalJSON(t, cl)),
+	} {
+		if strings.Contains(rendered, "BEGIN PRIVATE KEY") {
+			t.Errorf("ClientConfig/Client leaked key material into %q", rendered)
+		}
+	}
+
+	// Parser linear-cost regressions: wide root namespaces + many children, and many adjacent CDATA chunks.
+	var wideNS strings.Builder
+	wideNS.WriteString(`<root`)
+	for i := 0; i < 1500; i++ {
+		fmt.Fprintf(&wideNS, ` xmlns:p%d="urn:example:ns:%d"`, i, i)
+	}
+	wideNS.WriteString(`>`)
+	for i := 0; i < 1500; i++ {
+		wideNS.WriteString(`<p0:c/>`)
+	}
+	wideNS.WriteString(`</root>`)
+	if _, err := saml2.ParseStrictXMLDefault(wideNS.String()); err != nil {
+		t.Fatalf("wide root namespace doc failed: %v", err)
+	}
+	var cdataDoc strings.Builder
+	cdataDoc.WriteString(`<root>`)
+	for i := 0; i < 10000; i++ {
+		cdataDoc.WriteString(`<![CDATA[a]]>`)
+	}
+	cdataDoc.WriteString(`</root>`)
+	parsedCDATA, err := saml2.ParseStrictXMLDefault(cdataDoc.String())
+	if err != nil {
+		t.Fatalf("adjacent CDATA doc failed: %v", err)
+	}
+	if txt, err := saml2.StrictElementText(parsedCDATA.Root, "root"); err != nil || len(txt) != 10000 {
+		t.Fatalf("adjacent CDATA text len=%d err=%v", len(txt), err)
 	}
 
 	// SigningKey never leaks material.
@@ -871,4 +1183,13 @@ func TestRedactionAndSanitization(t *testing.T) {
 	if strings.Contains(rsErr.Error(), "topsecret") {
 		t.Errorf("userinfo leaked into error: %q", rsErr.Error())
 	}
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal(%T): %v", v, err)
+	}
+	return b
 }

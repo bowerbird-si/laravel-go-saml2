@@ -15,7 +15,7 @@ source = "github.com/bowerbird-si/laravel-rust-saml2@7cec6f1eb3949460985c1f256d4
 path = "testdata/conformance"
 
 [parity]
-level = "full"
+level = "core"
 verified = 2026-12-14
 
 [[ability]]
@@ -89,12 +89,14 @@ tests = [
 
 [[ability]]
 id = "response-claim-and-attribute-extraction"
-upstream = "Slides\\Saml2\\Auth::acs(), Saml2User::getUserId(), getNameId(), getSessionIndex(), getAttributes(), getAttributesWithFriendlyName(), parseAttributes()"
-status = "covered"
+upstream = "Slides\\Saml2\\Auth::acs(), Saml2User::getUserId(), getNameId(), getSessionIndex(), getRawSamlAssertion(), getAttributes(), getAttributesWithFriendlyName(), parseAttributes()"
+status = "diverged"
 core = true
+reason = "Matches PHP claim extraction (NameID, SessionIndex, RawSAMLAssertion, Attributes, FriendlyAttributes) on all conformance fixtures, while diverging idiomatically on attribute mapping: User.ParseAttributes returns a map omitting absent attributes rather than mutating properties on the user object, and stateless Client/Auth omit mutable getLastMessageId (callers read returned request/assertion IDs directly)."
 tests = [
   "conformance_test.go::TestConformanceResponse/resp-multivalued-attributes-and-friendly-names",
   "security_test.go::TestProtocolConditionsAuthnStatementAndReplayCache",
+  "laravelsaml2/adapter_test.go::TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture",
 ]
 
 [[ability]]
@@ -184,7 +186,7 @@ id = "single-logout-slo"
 upstream = "Slides\\Saml2\\Auth::logout(), Auth::sls(), OneLogin\\Saml2\\LogoutRequest and LogoutResponse HTTP-Redirect signature verification"
 status = "diverged"
 core = true
-reason = "Security hardening per SAML 2.0 Bindings §3.4.5.2: a signed HTTP-Redirect LogoutRequest or LogoutResponse requires a configured SP SLSURL and a matching Destination, and raw queries and binding parameters are size-checked before Base64, DEFLATE, or signature verification."
+reason = "Security hardening per SAML 2.0 Bindings §3.4.5.2: a signed HTTP-Redirect LogoutRequest or LogoutResponse requires a configured SP SLSURL and a matching Destination, raw queries and binding parameters are size-checked before Base64/DEFLATE/signature work, LogoutRequest and LogoutResponse enforce IssueInstant freshness and replay-cache cutoffs (with atomic ReplayCache enforcement when configured), LogoutResponse requires a non-empty expectedInResponseTo, and non-Redirect SLO bindings are rejected with ErrInvalidBinding."
 tests = [
   "security_test.go::TestSLOBindingsZipBombAndRelayState",
   "fuzz_test.go::FuzzParseAndVerifyRedirectQuery",
@@ -203,13 +205,14 @@ tests = [
 
 [[ability]]
 id = "laravel-service-provider-config-and-routes"
-upstream = "Slides\\Saml2\\ServiceProvider, config/saml2.php, multi-tenant Eloquent Tenant model, Artisan commands, and built-in routes"
+upstream = "Slides\\Saml2\\ServiceProvider, config/saml2.php, multi-tenant Eloquent Tenant model, SignedIn/SignedOut events, Artisan commands, and built-in routes"
 status = "diverged"
 core = false
-reason = "Native Laravel for Go 0.3 integration (`./laravelsaml2`): registers `Config` (with redacted `Secret` private key), `*saml2.Client`, `*Auth`, and `*Service` via `Package` (`framework.Package`). Applications bind their own HTTP routes and store `InResponseTo` and assertion replay state in their session or cache store rather than shipping Eloquent tenant migrations or global PHP superglobals (`$_POST`/`$_GET`/`$_SERVER`)."
+reason = "Native Laravel for Go 0.3 integration (`./laravelsaml2`): registers `Config` (with redacted `Secret` private key and fail-closed partial-config / autoload-metadata checks), `*saml2.Client`, `*Auth`, and `*Service` via `Package` (`laravel.Package`). Applications bind their own HTTP routes, dispatch their own sign-in/sign-out events, and store `InResponseTo` and replay state in their session or cache store rather than shipping Eloquent tenant migrations, Artisan commands, or global PHP superglobals (`$_POST`/`$_GET`/`$_SERVER`)."
 tests = [
   "laravelsaml2/adapter_test.go::TestConfigLoadsLaravelAndBookStackEnvAndRedactsPrivateKey",
   "laravelsaml2/adapter_test.go::TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture",
   "laravelsaml2/adapter_test.go::TestEnvironmentFlagsCannotDisableFailClosedValidation",
+  "laravelsaml2/adapter_test.go::TestPartialAndBookStackAutoloadConfigFailClosed",
   "security_test.go::TestRedactionAndSanitization",
 ]

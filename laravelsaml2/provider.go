@@ -37,8 +37,36 @@ func WithClientConfig(cfg saml2.ClientConfig) *Package {
 	})
 }
 
+// String returns a redacted representation of p.
+func (p *Package) String() string {
+	if p == nil {
+		return "laravelsaml2.Package{<nil>}"
+	}
+	return fmt.Sprintf("laravelsaml2.Package{ConfigureHooks:%d}", len(p.configure))
+}
+
+// GoString returns a redacted Go-syntax representation of p.
+func (p *Package) GoString() string { return p.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (p *Package) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, p.String()) }
+
+// LogValue returns a redacted slog value.
+func (p *Package) LogValue() slog.Value { return slog.StringValue(p.String()) }
+
+// MarshalJSON encodes only non-sensitive metadata about p.
+func (p *Package) MarshalJSON() ([]byte, error) {
+	if p == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(struct {
+		ConfigureHooks int `json:"configure_hooks"`
+	}{len(p.configure)})
+}
+
 // Register loads SAML2_* settings, validates fail-closed security invariants eagerly when
-// configured, and registers per-application SAML 2.0 services.
+// configured (and fails closed on partial SAML2_* configuration), and registers
+// per-application SAML 2.0 services.
 func (p *Package) Register(app *laravel.Registrar) error {
 	if p == nil {
 		return &saml2.Error{Kind: saml2.ErrConfiguration, Detail: "laravelsaml2 package is nil"}
@@ -72,6 +100,11 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		return &saml2.Error{
 			Kind:   saml2.ErrConfiguration,
 			Detail: "at least one of WantAssertionsSigned or WantMessagesSigned must be true",
+		}
+	} else if cfg.HasPartialConfig() {
+		return &saml2.Error{
+			Kind:   saml2.ErrConfiguration,
+			Detail: "partial SAML2 configuration detected; configure all required SP and IdP settings (SAML2_SP_ENTITYID, SAML2_SP_ACS_URL, SAML2_IDP_ENTITYID, SAML2_IDP_SSO, SAML2_IDP_CERTS/SAML2_IDP_x509) or leave all unset",
 		}
 	}
 

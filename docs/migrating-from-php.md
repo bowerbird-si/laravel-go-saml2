@@ -15,6 +15,7 @@ Map `scaler-tech/laravel-saml2` v2.7.2, `onelogin/php-saml` v4.6.0, and BookStac
 | `Slides\Saml2\Saml2User::getUserId()` | `(*laravelsaml2.User).UserID()` |
 | `Slides\Saml2\Saml2User::getNameId()` | `(*laravelsaml2.User).NameID()` |
 | `Slides\Saml2\Saml2User::getSessionIndex()` | `(*laravelsaml2.User).SessionIndex()` |
+| `Slides\Saml2\Saml2User::getRawSamlAssertion()` | `(*laravelsaml2.User).RawSAMLAssertion()` |
 | `Slides\Saml2\Saml2User::getAttributes()` | `(*laravelsaml2.User).Attributes()` |
 | `Slides\Saml2\Saml2User::getAttribute($name)` | `(*laravelsaml2.User).Attribute(name)` |
 | `Slides\Saml2\Saml2User::getAttributesWithFriendlyName()` | `(*laravelsaml2.User).AttributesWithFriendlyName()` |
@@ -37,13 +38,15 @@ Map `scaler-tech/laravel-saml2` v2.7.2, `onelogin/php-saml` v4.6.0, and BookStac
    to `true` only if you intentionally support IdP-initiated SSO.
 5. **No XML Encryption in v0.1.0:** `<saml:EncryptedAssertion>` and `<saml:EncryptedID>` return
    typed errors (`ErrEncryptedAssertionUnsupported`, `ErrEncryptedNameIDUnsupported`).
-6. **Validated `RelayState`:** `laravelsaml2.IntendedURL` requires an explicit allowed-origins
-   slice and rejects protocol-relative URLs, non-HTTP(S) schemes, backslashes, control characters,
-   and untrusted hosts.
+6. **Validated `RelayState`:** `ValidateRelayState` rejects empty values, protocol-relative URLs,
+   non-HTTP(S) schemes, backslashes, control characters, and untrusted hosts.
+   `laravelsaml2.IntendedURL` treats empty or whitespace-only input as an absent optional redirect
+   (`""`, `nil`) and validates all non-empty values through `ValidateRelayState`.
 7. **HTTPS endpoints:** `SAML2_SP_ACS_URL`, `SAML2_SP_SLS_URL`, `SAML2_IDP_SSO`, `SAML2_IDP_SLO`,
-   and endpoints read from IdP metadata must be absolute `https://` URLs. Plain `http` works for
-   loopback hosts; elsewhere set `SAML2_ALLOW_INSECURE_HTTP=true` (or
-   `SecurityConfig.AllowInsecureHTTPEndpoints`) for development only.
+   and endpoints parsed by `ParseIDPMetadata` must be absolute `https://` URLs. Plain `http`
+   works for loopback hosts; elsewhere set `SAML2_ALLOW_INSECURE_HTTP=true` (or
+   `SecurityConfig.AllowInsecureHTTPEndpoints` / `IDPMetadataParseOptions.AllowInsecureHTTPEndpoints`)
+   for development only.
 8. **Exclusive C14N signatures only:** the IdP must sign with the `enveloped-signature` and
    `xml-exc-c14n#` transforms, which every mainstream IdP does. Inclusive C14N, XPath, and XSLT
    transforms are rejected.
@@ -54,9 +57,15 @@ Map `scaler-tech/laravel-saml2` v2.7.2, `onelogin/php-saml` v4.6.0, and BookStac
     and non-XML-1.0 whitespace are rejected per SAML Core §2.5.1.1.
 11. **Repeated attribute names** fail like PHP's default (`AllowRepeatAttributeName = false`); set
     `SecurityConfig.AllowRepeatAttributeName = true` to merge them.
-12. **Application-owned routes and tenants:** `laravelsaml2` does not install Eloquent tenant
-    migrations or built-in routes. Construct per-tenant `saml2.Client` / `laravelsaml2.Auth`
-    instances from your own store, or inject a fixed config with `laravelsaml2.WithClientConfig()`.
+12. **BookStack alias and partial-config behavior:** `SAML2_SP_x509` and `SAML2_SP_x509_KEY` are
+    alias names only and do not implicitly enable `SAML2_AUTHN_REQUESTS_SIGNED` or
+    `SAML2_LOGOUT_REQUESTS_SIGNED` — set signing flags explicitly. `SAML2_AUTOLOAD_METADATA=true`
+    and partial `SAML2_*` configurations fail closed at boot with `ErrConfiguration` instead of
+    leaving authentication silently disabled.
+13. **Application-owned routes, events, and tenants:** `laravelsaml2` does not install Eloquent
+    tenant migrations, Artisan commands, `SignedIn`/`SignedOut` events, mutable `getLastMessageId`,
+    or built-in routes. Construct per-tenant `saml2.Client` / `laravelsaml2.Auth` instances from
+    your own store, or inject a fixed config with `laravelsaml2.WithClientConfig()`.
 
 ## Next steps
 

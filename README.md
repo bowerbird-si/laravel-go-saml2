@@ -1,7 +1,7 @@
 # laravel-go-saml2
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-saml2/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-saml2/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-saml2/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2034%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-saml2/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-saml2/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-saml2/blob/main/docs/index.md) [![PHP parity: core](https://img.shields.io/badge/parity-core%20%C2%B7%2034%20fixtures-green?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Go port of [`scaler-tech/laravel-saml2`](https://github.com/scaler-tech/laravel-saml2): SAML 2.0 Service Provider, Exclusive C14N, strict XML-DSig verification, and Laravel integration. Community package, not affiliated with Laravel.
@@ -32,7 +32,8 @@ func Example() {
 		"https://sp.example.com/saml2/metadata",
 		"https://sp.example.com/saml2/acs",
 	)
-	idpCert, err := saml2.ParseX509Certificate(exampleIDPCertBase64)
+	// Load your pinned IdP X.509 certificate (PEM or Base64 DER; see example_test.go for a synthetic test cert).
+	idpCert, err := saml2.ParseX509Certificate(idpCertPEM)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -84,7 +85,7 @@ Follows [scaler-tech/laravel-saml2](https://github.com/scaler-tech/laravel-saml2
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 15 | 6 | 9 | 0 | 34 | 2026-12-14 |
+| core | 15 | 5 | 10 | 0 | 34 | 2026-12-14 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-saml2/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -93,13 +94,14 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 - **Algorithm pinning and key bounds:** unconditionally rejects SHA-1 (`rsa-sha1`, `sha1`), symmetric `hmac-*`, unknown algorithms, XPath/XSLT/inclusive-C14N transforms, `<ds:Signature>` schema deviations (`<ds:Object>`, extra or reordered children), RSA keys outside 2048–8192 significant bits, ASN.1 DER ECDSA signatures, and `certFingerprint`-only validation; fails closed when both `WantAssertionsSigned` and `WantMessagesSigned` are disabled.
 - **XSW and XML parser hardening:** rejects DTD/entity declarations, non-XML-decl processing instructions, duplicate IDs across `ID`/`Id`/`id`/`xml:id`, empty prefix bindings (`xmlns:p=""`), nesting deeper than 64 levels, quadratic namespace fanout, XML comments inside identity-bearing text elements, and any `<saml:Assertion>` outside the single direct child of `<samlp:Response>`.
-- **Fail-closed `<saml:Conditions>`:** inspects every child and attribute of `<saml:Conditions>`, evaluates `AudienceRestriction`, `OneTimeUse`, and `ProxyRestriction` with strict XML 1.0 §2.3 whitespace rules, and rejects any unknown condition (including `<saml:Condition xsi:type=...>`) per SAML 2.0 Core §2.5.1.1.
+- **Response claims and stateless API:** `User.ParseAttributes` returns a map omitting missing attributes instead of mutating properties on the user object, and stateless `Client`/`Auth` omit mutable `getLastMessageId` (callers read returned request/assertion IDs directly).
+- **Fail-closed `<saml:Conditions>`:** inspects every child and attribute of `<saml:Conditions>`, evaluates `AudienceRestriction`, `OneTimeUse` (structural check; replay prevention is enforced by `ReplayCache` or the caller), and `ProxyRestriction` with strict XML 1.0 §2.3 whitespace rules, and rejects any unknown condition (including `<saml:Condition xsi:type=...>`) per SAML 2.0 Core §2.5.1.1.
 - **Unsolicited responses and `InResponseTo`:** unsolicited (IdP-initiated) responses are disabled by default; even when enabled, an assertion carrying `InResponseTo` is rejected while `RejectUnsolicitedResponsesWithInResponseTo` is `true` (default).
 - **Encrypted assertions:** XML Encryption decryption (`<saml:EncryptedAssertion>`, `<saml:EncryptedID>`) is not implemented in `v0.1.0` and fails closed with `ErrEncryptedAssertionUnsupported` / `ErrEncryptedNameIDUnsupported`.
-- **HTTPS endpoint validation:** SP and IdP endpoint URLs (including metadata `Location` / `ResponseLocation`) must be absolute `https://` URLs without userinfo, fragments, or backslashes (plain `http://` is accepted only for loopback hosts or with `AllowInsecureHTTPEndpoints` / `SAML2_ALLOW_INSECURE_HTTP=true`).
-- **Signed Single Logout binding:** a signed HTTP-Redirect `LogoutRequest` or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a matching `Destination` (SAML Bindings §3.4.5.2), with raw query and per-parameter size checks before decoding or signature verification.
-- **Safe `RelayState` validation:** `ValidateRelayState` and `laravelsaml2.IntendedURL` reject empty values, control characters, surrounding whitespace, backslashes, protocol-relative URLs (`//`), non-HTTP(S) schemes, userinfo, and origins outside an explicit allowlist, returning the normalized URL.
-- **Laravel for Go adapter:** `./laravelsaml2` integrates with `go.laravel.com v0.3.0` via `laravelsaml2.New()` (`laravel.Package`), registering `Config` (with redacted `Secret` private key), `*saml2.Client`, `*Auth`, and `*Service`. Applications bind their own HTTP routes and store `InResponseTo` and replay state in their session/cache store rather than shipping Eloquent tenant migrations or reading PHP superglobals.
+- **HTTPS endpoint validation:** SP and IdP endpoint URLs (including metadata `Location` / `ResponseLocation` parsed by `ParseIDPMetadata`) must be absolute `https://` URLs without userinfo, fragments, or backslashes (plain `http://` is accepted only for loopback hosts or with `AllowInsecureHTTPEndpoints` / `SAML2_ALLOW_INSECURE_HTTP=true`).
+- **Signed Single Logout binding:** a signed HTTP-Redirect `LogoutRequest` or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a matching `Destination` (SAML Bindings §3.4.5.2), raw query and per-parameter size checks run before decoding or signature verification, `IssueInstant` freshness and replay-cache cutoffs are enforced, `LogoutResponse` requires a non-empty `expectedInResponseTo`, and non-Redirect SLO bindings fail with `ErrInvalidBinding`.
+- **Safe `RelayState` validation:** `ValidateRelayState` rejects empty values, control characters, surrounding whitespace, backslashes, protocol-relative URLs (`//`), non-HTTP(S) schemes, userinfo, and origins outside an explicit allowlist, returning the normalized URL; `laravelsaml2.IntendedURL` treats empty or whitespace-only input as an absent optional redirect (`""`, `nil`) and delegates all non-empty values to `ValidateRelayState`.
+- **Laravel for Go adapter:** `./laravelsaml2` integrates with `go.laravel.com v0.3.0` via `laravelsaml2.New()` (`laravel.Package`), registering `Config` (with redacted `Secret` private key and fail-closed partial-config / `SAML2_AUTOLOAD_METADATA` checks), `*saml2.Client`, `*Auth`, and `*Service`. Applications bind their own HTTP routes, dispatch sign-in/sign-out events, and store `InResponseTo` and replay state in their session/cache store rather than shipping Eloquent tenant migrations, Artisan commands, or reading PHP superglobals.
 
 ## Installation and configuration
 
@@ -116,7 +118,7 @@ Security design and threat analysis live in [design/threat-model.md](design/thre
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-21 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+22 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

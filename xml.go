@@ -49,19 +49,18 @@ type XMLNamespaceDecl struct {
 	URI string
 }
 
-type nsScopeNode struct {
-	parent *nsScopeNode
-	prefix string
-	uri    string
+type nsFrame struct {
+	parent *nsFrame
+	decls  map[string]string
 }
 
-func (s *nsScopeNode) lookup(prefix string) (string, bool) {
+func (s *nsFrame) lookup(prefix string) (string, bool) {
 	if prefix == "xml" {
 		return NSXML, true
 	}
 	for cur := s; cur != nil; cur = cur.parent {
-		if cur.prefix == prefix {
-			return cur.uri, true
+		if uri, ok := cur.decls[prefix]; ok {
+			return uri, true
 		}
 	}
 	return "", false
@@ -95,7 +94,7 @@ type XMLNode struct {
 	EndOffset int
 
 	doc   *XMLDocument
-	scope *nsScopeNode
+	scope *nsFrame
 }
 
 // QName returns the raw qualified tag name (`prefix:local` or `local`).
@@ -237,8 +236,12 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 	dec.AutoClose = nil
 	dec.Entity = nil
 
+	type parseFrame struct {
+		node    *XMLNode
+		textBuf *strings.Builder
+	}
 	var (
-		stack       []*XMLNode
+		stack       []parseFrame
 		root        *XMLNode
 		seenIDs     = make(map[string]struct{})
 		seenXMLDecl = false
@@ -254,6 +257,29 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 		id := nextID
 		nextID++
 		return id, nil
+	}
+
+	flushText := func(frame *parseFrame) error {
+		if frame == nil || frame.textBuf == nil {
+			return nil
+		}
+		text := frame.textBuf.String()
+		frame.textBuf = nil
+		if text == "" {
+			return nil
+		}
+		id, err := addNode()
+		if err != nil {
+			return err
+		}
+		frame.node.Children = append(frame.node.Children, &XMLNode{
+			ID:     id,
+			Kind:   XMLNodeText,
+			Text:   text,
+			Parent: frame.node,
+			doc:    doc,
+		})
+		return nil
 	}
 
 	for {
@@ -295,20 +321,24 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 				return nil, newErrorf(ErrXMLLimitExceeded, "element nesting exceeds %d levels", MaxXMLDepth)
 			}
 
+			var parent *XMLNode
+			var scope *nsFrame
+			if len(stack) > 0 {
+				if err := flushText(&stack[len(stack)-1]); err != nil {
+					return nil, err
+				}
+				parent = stack[len(stack)-1].node
+				scope = parent.scope
+			}
+
 			id, err := addNode()
 			if err != nil {
 				return nil, err
 			}
 
-			var parent *XMLNode
-			var scope *nsScopeNode
-			if len(stack) > 0 {
-				parent = stack[len(stack)-1]
-				scope = parent.scope
-			}
-
 			// First pass over attributes: extract and validate namespace declarations, checking for duplicate raw names.
 			var nsDecls []XMLNamespaceDecl
+			var localNS map[string]string
 			seenRawAttrs := make(map[string]struct{}, len(t.Attr))
 			for _, a := range t.Attr {
 				rawAttrName := a.Name.Local
@@ -326,7 +356,10 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 						return nil, newErrorf(ErrInvalidXML, "reserved namespace URI %q cannot be bound as default namespace", a.Value)
 					}
 					nsDecls = append(nsDecls, XMLNamespaceDecl{Prefix: "", URI: a.Value})
-					scope = &nsScopeNode{parent: scope, prefix: "", uri: a.Value}
+					if localNS == nil {
+						localNS = make(map[string]string)
+					}
+					localNS[""] = a.Value
 
 				case a.Name.Space == "xmlns":
 					prefix := a.Name.Local
@@ -346,8 +379,14 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 						}
 					}
 					nsDecls = append(nsDecls, XMLNamespaceDecl{Prefix: prefix, URI: a.Value})
-					scope = &nsScopeNode{parent: scope, prefix: prefix, uri: a.Value}
+					if localNS == nil {
+						localNS = make(map[string]string)
+					}
+					localNS[prefix] = a.Value
 				}
+			}
+			if localNS != nil {
+				scope = &nsFrame{parent: scope, decls: localNS}
 			}
 
 			// Resolve element namespace.
@@ -432,13 +471,17 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 			} else {
 				root = node
 			}
-			stack = append(stack, node)
+			stack = append(stack, parseFrame{node: node})
 
 		case xml.EndElement:
 			if len(stack) == 0 {
 				return nil, newError(ErrInvalidXML, "unexpected closing tag")
 			}
-			top := stack[len(stack)-1]
+			topFrame := &stack[len(stack)-1]
+			if err := flushText(topFrame); err != nil {
+				return nil, err
+			}
+			top := topFrame.node
 			if top.Prefix != t.Name.Space || top.Local != t.Name.Local {
 				return nil, newErrorf(ErrInvalidXML, "mismatched closing tag </%s>", qualifiedName(t.Name.Space, t.Name.Local))
 			}
@@ -446,8 +489,8 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 			stack = stack[:len(stack)-1]
 
 		case xml.CharData:
-			text := string(t)
 			if len(stack) == 0 {
+				text := string(t)
 				if !isXMLWhitespaceOnly(text) {
 					return nil, newError(ErrInvalidXML, "non-whitespace character data outside root element")
 				}
@@ -456,23 +499,15 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 				}
 				continue
 			}
-			parent := stack[len(stack)-1]
-			// Merge adjacent text nodes (e.g., text + CDATA + text) just as XML DOM / C14N sees them.
-			if n := len(parent.Children); n > 0 && parent.Children[n-1].Kind == XMLNodeText {
-				parent.Children[n-1].Text += text
+			if len(t) == 0 {
 				continue
 			}
-			id, err := addNode()
-			if err != nil {
-				return nil, err
+			// Merge adjacent text chunks (e.g., text + CDATA + text) in linear O(N) time.
+			topFrame := &stack[len(stack)-1]
+			if topFrame.textBuf == nil {
+				topFrame.textBuf = &strings.Builder{}
 			}
-			parent.Children = append(parent.Children, &XMLNode{
-				ID:     id,
-				Kind:   XMLNodeText,
-				Text:   text,
-				Parent: parent,
-				doc:    doc,
-			})
+			topFrame.textBuf.Write(t)
 
 		case xml.Comment:
 			seenBefore = true
@@ -481,11 +516,15 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 				// C14N of root element omits comments outside root.
 				continue
 			}
+			topFrame := &stack[len(stack)-1]
+			if err := flushText(topFrame); err != nil {
+				return nil, err
+			}
 			id, err := addNode()
 			if err != nil {
 				return nil, err
 			}
-			parent := stack[len(stack)-1]
+			parent := topFrame.node
 			parent.Children = append(parent.Children, &XMLNode{
 				ID:     id,
 				Kind:   XMLNodeComment,

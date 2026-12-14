@@ -160,15 +160,24 @@ func TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture(t *testing.T) 
 	if user.UserID() != "frank@example.com" || user.NameID() != "frank@example.com" {
 		t.Errorf("unexpected NameID: %q", user.UserID())
 	}
+	if !strings.Contains(user.RawSAMLAssertion(), "Assertion") {
+		t.Errorf("expected RawSAMLAssertion to contain Assertion XML")
+	}
 	if !slices.Equal(user.Attribute("group"), []string{"admins", "editors", "readers"}) {
 		t.Errorf("unexpected groups: %v", user.Attribute("group"))
 	}
 	if friendly := user.AttributesWithFriendlyName(); !slices.Equal(friendly["groups"], []string{"admins", "editors", "readers"}) {
 		t.Errorf("unexpected friendly attributes: %v", friendly)
 	}
-	mapped := user.ParseAttributes([][2]string{{"mail", "urn:oid:0.9.2342.19200300.100.1.3"}})
+	mapped := user.ParseAttributes([][2]string{
+		{"mail", "urn:oid:0.9.2342.19200300.100.1.3"},
+		{"absent", "urn:oid:0.0.0.0"},
+	})
 	if !slices.Equal(mapped["mail"], []string{"frank@example.com"}) {
 		t.Errorf("unexpected ParseAttributes: %v", mapped)
+	}
+	if _, exists := mapped["absent"]; exists {
+		t.Errorf("expected missing attribute to be omitted from ParseAttributes result")
 	}
 
 	svc := laravelsaml2.ServiceFrom(ctx)
@@ -180,14 +189,38 @@ func TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture(t *testing.T) 
 		t.Errorf("unexpected UserDetails.Groups: %v", details.Groups)
 	}
 
-	// Verify User and UserDetails redact PII in formatting, logging, and JSON.
-	for _, rendered := range []string{user.String(), fmt.Sprintf("%+v", user), user.LogValue().String(), details.String(), fmt.Sprintf("%+v", details), details.LogValue().String()} {
-		if strings.Contains(rendered, "frank@example.com") || strings.Contains(rendered, "Frank Example") || strings.Contains(rendered, "admins") {
-			t.Errorf("PII leaked into %q", rendered)
+	// Verify User (value & pointer), UserDetails, Auth, and Service redact PII & secrets across fmt, slog, and JSON.
+	userVal := *user
+	userValJSON, _ := json.Marshal(userVal)
+	userPtrJSON, _ := json.Marshal(user)
+	authJSON, _ := json.Marshal(auth)
+	svcJSON, _ := json.Marshal(svc)
+	for _, rendered := range []string{
+		user.String(), fmt.Sprintf("%+v", user), fmt.Sprintf("%#v", userVal), userVal.String(), userVal.LogValue().String(),
+		string(userValJSON), string(userPtrJSON),
+		details.String(), fmt.Sprintf("%+v", details), details.LogValue().String(),
+		auth.String(), fmt.Sprintf("%#v", auth), auth.LogValue().String(), string(authJSON),
+		svc.String(), fmt.Sprintf("%#v", svc), svc.LogValue().String(), string(svcJSON),
+	} {
+		if strings.Contains(rendered, "frank@example.com") || strings.Contains(rendered, "Frank Example") || strings.Contains(rendered, "admins") || strings.Contains(rendered, "BEGIN CERTIFICATE") {
+			t.Errorf("PII or raw material leaked into %q", rendered)
 		}
 	}
 	if jb, _ := json.Marshal(details); strings.Contains(string(jb), "frank@example.com") {
 		t.Errorf("UserDetails leaked PII in JSON: %s", string(jb))
+	}
+
+	// Verify ConfigFrom and Service.Config deep-copy ClientConfigOverride slices/pointers.
+	cert, _ := saml2.ParseX509Certificate(c.Expected.IDPCertPEM)
+	overrideCfg := saml2.NewClientConfig(
+		saml2.NewSPConfig(c.Expected.SPEntityID, c.Expected.SPACSURL),
+		saml2.NewIDPConfig(c.Expected.IDPEntityID, "https://idp.example.com/sso", []*saml2.X509Certificate{cert}),
+	)
+	overrideCtx := appContext(t, nil, laravelsaml2.WithClientConfig(overrideCfg))
+	cfgCopy := laravelsaml2.ConfigFrom(overrideCtx)
+	cfgCopy.ClientConfigOverride.IDP.Certificates[0] = nil
+	if laravelsaml2.ConfigFrom(overrideCtx).ClientConfigOverride.IDP.Certificates[0] == nil {
+		t.Errorf("ConfigFrom did not deep-copy ClientConfigOverride slices")
 	}
 
 	// Safe RelayState validation via IntendedURL.
@@ -256,5 +289,22 @@ func TestEnvironmentFlagsCannotDisableFailClosedValidation(t *testing.T) {
 	}, laravelsaml2.New())
 	if !errors.Is(err, saml2.ErrInvalidKey) || strings.Contains(err.Error(), "TOPSECRETKEYDATA") {
 		t.Errorf("private key error leaked material or wrong kind: %v", err)
+	}
+}
+
+func TestPartialAndBookStackAutoloadConfigFailClosed(t *testing.T) {
+	// Partial SAML2 configuration (e.g. only IdP entity ID set) must fail closed at boot.
+	if _, err := bootApp(t, map[string]string{
+		"SAML2_IDP_ENTITYID": "https://idp.example.com/metadata",
+	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration for partial SAML2_* configuration, got %v", err)
+	}
+
+	// BookStack SAML2_AUTOLOAD_METADATA=true must fail closed rather than leaving SAML unconfigured.
+	if _, err := bootApp(t, map[string]string{
+		"SAML2_IDP_ENTITYID":      "https://idp.example.com/metadata",
+		"SAML2_AUTOLOAD_METADATA": "true",
+	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration for SAML2_AUTOLOAD_METADATA=true, got %v", err)
 	}
 }

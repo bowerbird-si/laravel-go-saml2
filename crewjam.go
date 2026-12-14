@@ -2,8 +2,10 @@ package saml2
 
 import (
 	"crypto/x509"
+	"errors"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/beevik/etree"
 	crewjam "github.com/crewjam/saml"
@@ -18,11 +20,15 @@ import (
 //   - pinned algorithms (RSA-SHA256/384/512, ECDSA-P256-SHA256, ECDSA-P384-SHA384 with IEEE P1363 raw r||s);
 //   - pinned IdP X.509 certificates (rollover supported, embedded <ds:KeyInfo> never trusted);
 //   - constant-time digest comparison and XML-DSig §4.4.3.3 bare #ID comment stripping;
+//   - XSW single-direct-<Assertion> structural invariant and optional assertion-signature enforcement
+//     when verifying <samlp:Response> elements;
 //   - returning the canonicalized verified element stripped of its <ds:Signature>, so crewjam/saml
 //     reads claims solely from verified bytes.
 type StrictSignatureVerifier struct {
-	idpCerts          []*X509Certificate
-	allowedAlgorithms []SignatureAlgorithm
+	idpCerts               []*X509Certificate
+	allowedAlgorithms      []SignatureAlgorithm
+	maxPayloadBytes        int
+	requireAssertionSigned bool
 }
 
 var _ crewjam.SignedElementVerifier = (*StrictSignatureVerifier)(nil)
@@ -30,13 +36,27 @@ var _ crewjam.SignedElementVerifier = (*StrictSignatureVerifier)(nil)
 // NewStrictSignatureVerifier constructs a hardened crewjam/saml.SignedElementVerifier pinned
 // to idpCerts and allowedAlgorithms (defaulting to DefaultAllowedSignatureAlgorithms when empty).
 func NewStrictSignatureVerifier(idpCerts []*X509Certificate, allowedAlgorithms []SignatureAlgorithm) *StrictSignatureVerifier {
+	return newStrictSignatureVerifier(idpCerts, allowedAlgorithms, DefaultMaxPayloadBytes, false)
+}
+
+func newStrictSignatureVerifier(
+	idpCerts []*X509Certificate,
+	allowedAlgorithms []SignatureAlgorithm,
+	maxPayloadBytes int,
+	requireAssertionSigned bool,
+) *StrictSignatureVerifier {
 	algs := slices.Clone(allowedAlgorithms)
 	if len(algs) == 0 {
 		algs = DefaultAllowedSignatureAlgorithms()
 	}
+	if maxPayloadBytes <= 0 {
+		maxPayloadBytes = DefaultMaxPayloadBytes
+	}
 	return &StrictSignatureVerifier{
-		idpCerts:          slices.Clone(idpCerts),
-		allowedAlgorithms: algs,
+		idpCerts:               slices.Clone(idpCerts),
+		allowedAlgorithms:      algs,
+		maxPayloadBytes:        maxPayloadBytes,
+		requireAssertionSigned: requireAssertionSigned,
 	}
 }
 
@@ -63,13 +83,26 @@ func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext,
 		return nil, err
 	}
 
-	doc, err := ParseStrictXMLDefault(rawXML)
+	maxBytes := v.maxPayloadBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxPayloadBytes
+	}
+	doc, err := ParseStrictXML(rawXML, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 
 	if _, err := VerifyEnvelopedSignature(doc.Root, v.idpCerts, v.allowedAlgorithms); err != nil {
 		return nil, err
+	}
+
+	// When verifying a <samlp:Response>, enforce the XSW single-direct-<Assertion> structural
+	// invariant and, if WantAssertionsSigned is required, ensure the assertion itself is signed
+	// (because crewjam/saml skips assertion signature checks once the Response signature passes).
+	if doc.Root.Namespace == NSSAMLP && doc.Root.Local == "Response" {
+		if err := v.verifyResponseAssertions(doc.Root); err != nil {
+			return nil, err
+		}
 	}
 
 	// Find the verified direct-child <ds:Signature> so we can return the signed element without it.
@@ -90,6 +123,41 @@ func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext,
 		return nil, newError(ErrInvalidXML, "verified element has no root")
 	}
 	return outDoc.Root(), nil
+}
+
+func (v *StrictSignatureVerifier) verifyResponseAssertions(root *XMLNode) error {
+	var allAssertions []*XMLNode
+	var encryptedFound bool
+	root.WalkElements(func(n *XMLNode) bool {
+		if n.Namespace == NSSAML && n.Local == "EncryptedAssertion" {
+			encryptedFound = true
+			return false
+		}
+		if n.Namespace == NSSAML && n.Local == "Assertion" {
+			allAssertions = append(allAssertions, n)
+		}
+		return true
+	})
+	if encryptedFound {
+		return newError(ErrEncryptedAssertionUnsupported, "")
+	}
+	directAssertions := root.DirectChildren(NSSAML, "Assertion")
+	if len(allAssertions) == 0 || len(directAssertions) == 0 {
+		return newError(ErrMissingAssertion, "")
+	}
+	if len(allAssertions) != 1 || len(directAssertions) != 1 || allAssertions[0].ID != directAssertions[0].ID {
+		return newError(ErrMultipleAssertions, "Response must contain exactly one direct <saml:Assertion>")
+	}
+	assertion := directAssertions[0]
+	assertionHasSig := len(assertion.DirectChildren(NSDS, "Signature")) > 0
+	if assertionHasSig {
+		if _, err := VerifyEnvelopedSignature(assertion, v.idpCerts, v.allowedAlgorithms); err != nil {
+			return err
+		}
+	} else if v.requireAssertionSigned {
+		return newError(ErrSignatureMissing, "signed Response does not satisfy WantAssertionsSigned when Assertion is unsigned")
+	}
+	return nil
 }
 
 // serializeEtreeWithInheritedNS copies el and attaches any namespace declarations inherited
@@ -131,14 +199,50 @@ func serializeEtreeWithInheritedNS(el *etree.Element) (string, error) {
 	return string(bytes), nil
 }
 
+type crewjamReplayCacheAdapter struct {
+	cache ReplayCache
+	skew  time.Duration
+}
+
+func (a *crewjamReplayCacheAdapter) Consume(id string, notOnOrAfter time.Time) error {
+	if a == nil || a.cache == nil {
+		return nil
+	}
+	until := notOnOrAfter.UTC().Add(a.skew)
+	if err := a.cache.Consume(id, until); err != nil {
+		if errors.Is(err, ErrAssertionReplayed) {
+			return crewjam.ErrAssertionReplayed
+		}
+		return err
+	}
+	return nil
+}
+
 // CrewjamServiceProvider returns a hardened *github.com/crewjam/saml.ServiceProvider
 // configured from c's validated SP/IdP settings and wired with StrictSignatureVerifier,
-// RejectSHA1Signatures=true, RejectUnknownConditions=true, and pinned IdP certificates.
+// RejectSHA1Signatures=true, RejectUnknownConditions=true, RejectExpiredIDPMetadata=true,
+// pinned IdP certificates, and c's ReplayCache (when configured).
 //
-// Use this helper when integrating with HTTP middleware or handlers that expect a
-// crewjam/saml.ServiceProvider while keeping this package's signature, algorithm, and
-// certificate-pinning guarantees.
+// Policy preservation:
+//   - Returns ErrConfiguration if WantMessagesSigned is true, because crewjam/saml accepts
+//     assertion-only signatures when the outer Response is unsigned and cannot enforce
+//     Response-level signature requirements; use Client.ProcessResponse directly for that policy.
+//   - When WantAssertionsSigned is true (the default), StrictSignatureVerifier enforces that
+//     even a signed Response must contain a signed single direct-child Assertion.
+//   - Note that crewjam/saml evaluates clock skew with its package-level saml.MaxClockSkew
+//     variable (default 180s) rather than per-client ClockSkew; use Client.ProcessResponse* for
+//     per-client clock skew and full SecurityConfig enforcement.
 func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
+	if c == nil {
+		return nil, newError(ErrConfiguration, "client is nil")
+	}
+	if c.config.Security.WantMessagesSigned {
+		return nil, newError(
+			ErrConfiguration,
+			"CrewjamServiceProvider cannot enforce WantMessagesSigned=true because crewjam/saml accepts assertion-only signatures; use Client.ProcessResponse directly",
+		)
+	}
+
 	acsURL, err := url.Parse(c.config.SP.ACSURL)
 	if err != nil {
 		return nil, newError(ErrConfiguration, "invalid SP ACSURL")
@@ -210,21 +314,59 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 	}
 
 	sp := &crewjam.ServiceProvider{
-		EntityID:                c.config.SP.EntityID,
-		Key:                     c.config.SP.PrivateKey.Signer(),
-		Certificate:             spCert,
-		MetadataURL:             metadataURL,
-		AcsURL:                  *acsURL,
-		SloURL:                  sloURL,
-		IDPMetadata:             idpMeta,
-		AuthnNameIDFormat:       crewjam.NameIDFormat(c.config.SP.NameIDFormat),
-		AllowIDPInitiated:       c.config.Security.AllowUnsolicitedResponses,
-		RejectSHA1Signatures:    true,
-		RejectUnknownConditions: true,
-		SignatureVerifier:       NewStrictSignatureVerifier(c.config.IDP.Certificates, c.config.Security.AllowedSignatureAlgorithms),
+		EntityID:                         c.config.SP.EntityID,
+		Key:                              c.config.SP.PrivateKey.Signer(),
+		Certificate:                      spCert,
+		MetadataURL:                      metadataURL,
+		AcsURL:                           *acsURL,
+		SloURL:                           sloURL,
+		IDPMetadata:                      idpMeta,
+		AuthnNameIDFormat:                crewjam.NameIDFormat(c.config.SP.NameIDFormat),
+		AssertionConsumerServiceBindings: []string{c.config.SP.ACSBinding},
+		AllowIDPInitiated:                c.config.Security.AllowUnsolicitedResponses,
+		SignMetadata:                     c.config.Security.SignMetadata,
+		RejectSHA1Signatures:             true,
+		RejectUnknownConditions:          true,
+		RejectExpiredIDPMetadata:         true,
+		SignatureVerifier: newStrictSignatureVerifier(
+			c.config.IDP.Certificates,
+			c.config.Security.AllowedSignatureAlgorithms,
+			c.config.Security.MaxPayloadBytes,
+			c.config.Security.WantAssertionsSigned,
+		),
+	}
+	if c.config.SP.SLSURL != "" {
+		sp.LogoutBindings = []string{c.config.SP.SLSBinding}
+	}
+	if c.config.ReplayCache != nil {
+		sp.ReplayCache = &crewjamReplayCacheAdapter{
+			cache: c.config.ReplayCache,
+			skew:  c.config.Security.ClockSkew,
+		}
 	}
 	if c.config.Security.AuthnRequestsSigned {
 		sp.SignatureMethod = c.config.Security.SignatureAlgorithm.URI()
+	}
+	if c.config.Security.LogoutRequestsSigned || c.config.Security.LogoutResponsesSigned {
+		sp.LogoutSignatureMethod = c.config.Security.SignatureAlgorithm.URI()
+	}
+	switch c.config.Security.RequestedAuthnContext.Mode {
+	case RequestedAuthnContextDefault:
+		sp.RequestedAuthnContext = &crewjam.RequestedAuthnContext{
+			Comparison:            "exact",
+			AuthnContextClassRefs: []string{ACPasswordProtected},
+		}
+	case RequestedAuthnContextExact:
+		if len(c.config.Security.RequestedAuthnContext.Contexts) > 0 {
+			comp := c.config.Security.RequestedAuthnContext.Comparison
+			if comp == "" {
+				comp = "exact"
+			}
+			sp.RequestedAuthnContext = &crewjam.RequestedAuthnContext{
+				Comparison:            comp,
+				AuthnContextClassRefs: slices.Clone(c.config.Security.RequestedAuthnContext.Contexts),
+			}
+		}
 	}
 	return sp, nil
 }

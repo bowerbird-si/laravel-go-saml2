@@ -178,6 +178,12 @@ func (idp IDPConfig) Validate() error {
 			return err
 		}
 	}
+	if idp.SSOBinding != "" && idp.SSOBinding != BindingHTTPRedirect && idp.SSOBinding != BindingHTTPPost {
+		return newErrorf(ErrInvalidBinding, "unsupported IdP SSOBinding %q", idp.SSOBinding)
+	}
+	if idp.SLOURL != "" && idp.SLOBinding != "" && idp.SLOBinding != BindingHTTPRedirect && idp.SLOBinding != BindingHTTPPost {
+		return newErrorf(ErrInvalidBinding, "unsupported IdP SLOBinding %q", idp.SLOBinding)
+	}
 	return nil
 }
 
@@ -459,6 +465,41 @@ func (c ClientConfig) Validate() error {
 	return nil
 }
 
+// Clone returns a deep copy of c (preserving shared references for immutable keys/certs and ReplayCache).
+func (c ClientConfig) Clone() ClientConfig { return c.clone() }
+
+// String returns a redacted representation of c.
+func (c ClientConfig) String() string {
+	return fmt.Sprintf("saml2.ClientConfig{SP:%s, IDPEntityID:%q, IDPSSOURL:%q, IDPCertsCount:%d, WantAssertionsSigned:%t, WantMessagesSigned:%t, HasReplayCache:%t}",
+		c.SP.String(), c.IDP.EntityID, c.IDP.SSOURL, len(c.IDP.Certificates),
+		c.Security.WantAssertionsSigned, c.Security.WantMessagesSigned, c.ReplayCache != nil)
+}
+
+// GoString returns a redacted Go-syntax representation of c.
+func (c ClientConfig) GoString() string { return c.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (c ClientConfig) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, c.String()) }
+
+// LogValue returns a redacted slog value.
+func (c ClientConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// MarshalJSON encodes only non-sensitive configuration metadata.
+func (c ClientConfig) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		SP                   SPConfig `json:"sp"`
+		IDPEntityID          string   `json:"idp_entity_id"`
+		IDPSSOURL            string   `json:"idp_sso_url"`
+		IDPCertsCount        int      `json:"idp_certs_count"`
+		WantAssertionsSigned bool     `json:"want_assertions_signed"`
+		WantMessagesSigned   bool     `json:"want_messages_signed"`
+		HasReplayCache       bool     `json:"has_replay_cache"`
+	}{
+		c.SP, c.IDP.EntityID, c.IDP.SSOURL, len(c.IDP.Certificates),
+		c.Security.WantAssertionsSigned, c.Security.WantMessagesSigned, c.ReplayCache != nil,
+	})
+}
+
 func (c ClientConfig) clone() ClientConfig {
 	out := c
 	if out.SP.ACSBinding == "" {
@@ -528,9 +569,26 @@ func (o AuthnRequestOptions) Format(w fmt.State, _ rune) { _, _ = io.WriteString
 // LogValue returns a redacted slog value.
 func (o AuthnRequestOptions) LogValue() slog.Value { return slog.StringValue(o.String()) }
 
-// AuthnRequestResult holds the generated AuthnRequest ID, XML, HTTP-Redirect URL, and HTTP-POST payload.
+// MarshalJSON encodes only non-sensitive request option flags, redacting RelayState and NameIDValueReq.
+func (o AuthnRequestOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		HasRelayState     bool   `json:"has_relay_state"`
+		ForceAuthn        bool   `json:"force_authn"`
+		IsPassive         bool   `json:"is_passive"`
+		SetNameIDPolicy   bool   `json:"set_name_id_policy"`
+		HasNameIDValueReq bool   `json:"has_name_id_value_req"`
+		RequestID         string `json:"request_id,omitempty"`
+	}{
+		o.RelayState != "", o.ForceAuthn, o.IsPassive, o.SetNameIDPolicy,
+		o.NameIDValueReq != "", o.RequestID,
+	})
+}
+
+// AuthnRequestResult holds the generated AuthnRequest ID, active SSO binding, XML, HTTP-Redirect URL
+// (populated when IDPConfig.SSOBinding is HTTP-Redirect), and HTTP-POST payload.
 type AuthnRequestResult struct {
 	ID          string
+	Binding     string
 	XML         string
 	RedirectURL string
 	PostBinding HTTPPostBinding
@@ -538,8 +596,8 @@ type AuthnRequestResult struct {
 
 // String returns a redacted representation of r.
 func (r AuthnRequestResult) String() string {
-	return fmt.Sprintf("saml2.AuthnRequestResult{ID:%q, XMLLen:%d, RedirectURLLen:%d, PostBinding:%s}",
-		r.ID, len(r.XML), len(r.RedirectURL), r.PostBinding.String())
+	return fmt.Sprintf("saml2.AuthnRequestResult{ID:%q, Binding:%q, XMLLen:%d, RedirectURLLen:%d, PostBinding:%s}",
+		r.ID, r.Binding, len(r.XML), len(r.RedirectURL), r.PostBinding.String())
 }
 
 // GoString returns a redacted Go-syntax representation of r.
@@ -551,14 +609,15 @@ func (r AuthnRequestResult) Format(w fmt.State, _ rune) { _, _ = io.WriteString(
 // LogValue returns a redacted slog value.
 func (r AuthnRequestResult) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
-// MarshalJSON encodes only ID and sizes, never XML or RedirectURL.
+// MarshalJSON encodes only ID, binding, and sizes, never XML or RedirectURL.
 func (r AuthnRequestResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		ID             string          `json:"id"`
+		Binding        string          `json:"binding,omitempty"`
 		XMLLen         int             `json:"xml_len"`
 		RedirectURLLen int             `json:"redirect_url_len"`
 		PostBinding    HTTPPostBinding `json:"post_binding"`
-	}{r.ID, len(r.XML), len(r.RedirectURL), r.PostBinding})
+	}{r.ID, r.Binding, len(r.XML), len(r.RedirectURL), r.PostBinding})
 }
 
 // Assertion holds cryptographically verified SAML 2.0 Assertion claims extracted exclusively
@@ -584,6 +643,8 @@ type Assertion struct {
 	ReplayCacheUntil    int64
 	ResponseSigned      bool
 	AssertionSigned     bool
+	// RawXML holds the verified <saml:Assertion> XML element slice (redacted from formatting/JSON).
+	RawXML string
 }
 
 // Attribute returns a copy of the values for SAML attribute name, or nil if absent.
@@ -677,6 +738,19 @@ func (o LogoutRequestOptions) Format(w fmt.State, _ rune) { _, _ = io.WriteStrin
 // LogValue returns a redacted slog value.
 func (o LogoutRequestOptions) LogValue() slog.Value { return slog.StringValue(o.String()) }
 
+// MarshalJSON encodes only non-sensitive logout option flags, redacting NameID, SessionIndex, and RelayState.
+func (o LogoutRequestOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		HasNameID       bool   `json:"has_name_id"`
+		NameIDFormat    string `json:"name_id_format,omitempty"`
+		HasSessionIndex bool   `json:"has_session_index"`
+		HasRelayState   bool   `json:"has_relay_state"`
+		RequestID       string `json:"request_id,omitempty"`
+	}{
+		o.NameID != "", o.NameIDFormat, o.SessionIndex != "", o.RelayState != "", o.RequestID,
+	})
+}
+
 // LogoutRequestResult holds the generated <samlp:LogoutRequest> and HTTP-Redirect URL.
 type LogoutRequestResult struct {
 	ID          string
@@ -741,19 +815,21 @@ func (r LogoutResponseResult) MarshalJSON() ([]byte, error) {
 
 // ParsedLogoutRequest holds a verified incoming IdP-initiated <samlp:LogoutRequest>.
 type ParsedLogoutRequest struct {
-	ID             string
-	Issuer         string
-	NameID         string
-	NameIDFormat   string
-	SessionIndexes []string
-	RelayState     string
-	HasRelayState  bool
+	ID               string
+	Issuer           string
+	IssueInstant     int64
+	ReplayCacheUntil int64
+	NameID           string
+	NameIDFormat     string
+	SessionIndexes   []string
+	RelayState       string
+	HasRelayState    bool
 }
 
 // String returns a redacted representation of r.
 func (r ParsedLogoutRequest) String() string {
-	return fmt.Sprintf("saml2.ParsedLogoutRequest{ID:%q, Issuer:%q, NameID:[REDACTED], NameIDFormat:%q, SessionIndexCount:%d, HasRelayState:%t}",
-		r.ID, r.Issuer, r.NameIDFormat, len(r.SessionIndexes), r.HasRelayState)
+	return fmt.Sprintf("saml2.ParsedLogoutRequest{ID:%q, Issuer:%q, IssueInstant:%d, ReplayCacheUntil:%d, NameID:[REDACTED], NameIDFormat:%q, SessionIndexCount:%d, HasRelayState:%t}",
+		r.ID, r.Issuer, r.IssueInstant, r.ReplayCacheUntil, r.NameIDFormat, len(r.SessionIndexes), r.HasRelayState)
 }
 
 // GoString returns a redacted Go-syntax representation of r.
@@ -770,10 +846,12 @@ func (r ParsedLogoutRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		ID                string `json:"id"`
 		Issuer            string `json:"issuer"`
+		IssueInstant      int64  `json:"issue_instant"`
+		ReplayCacheUntil  int64  `json:"replay_cache_until"`
 		NameIDFormat      string `json:"name_id_format,omitempty"`
 		SessionIndexCount int    `json:"session_index_count"`
 		HasRelayState     bool   `json:"has_relay_state"`
-	}{r.ID, r.Issuer, r.NameIDFormat, len(r.SessionIndexes), r.HasRelayState})
+	}{r.ID, r.Issuer, r.IssueInstant, r.ReplayCacheUntil, r.NameIDFormat, len(r.SessionIndexes), r.HasRelayState})
 }
 
 // ParsedLogoutResponse holds a verified incoming <samlp:LogoutResponse>.
@@ -781,6 +859,7 @@ type ParsedLogoutResponse struct {
 	ID            string
 	InResponseTo  string
 	Issuer        string
+	IssueInstant  int64
 	StatusCode    string
 	RelayState    string
 	HasRelayState bool
@@ -788,8 +867,8 @@ type ParsedLogoutResponse struct {
 
 // String returns a redacted representation of r.
 func (r ParsedLogoutResponse) String() string {
-	return fmt.Sprintf("saml2.ParsedLogoutResponse{ID:%q, InResponseTo:%q, Issuer:%q, StatusCode:%q, HasRelayState:%t}",
-		r.ID, r.InResponseTo, r.Issuer, r.StatusCode, r.HasRelayState)
+	return fmt.Sprintf("saml2.ParsedLogoutResponse{ID:%q, InResponseTo:%q, Issuer:%q, IssueInstant:%d, StatusCode:%q, HasRelayState:%t}",
+		r.ID, r.InResponseTo, r.Issuer, r.IssueInstant, r.StatusCode, r.HasRelayState)
 }
 
 // GoString returns a redacted Go-syntax representation of r.
@@ -807,9 +886,10 @@ func (r ParsedLogoutResponse) MarshalJSON() ([]byte, error) {
 		ID            string `json:"id"`
 		InResponseTo  string `json:"in_response_to,omitempty"`
 		Issuer        string `json:"issuer"`
+		IssueInstant  int64  `json:"issue_instant"`
 		StatusCode    string `json:"status_code"`
 		HasRelayState bool   `json:"has_relay_state"`
-	}{r.ID, r.InResponseTo, r.Issuer, r.StatusCode, r.HasRelayState})
+	}{r.ID, r.InResponseTo, r.Issuer, r.IssueInstant, r.StatusCode, r.HasRelayState})
 }
 
 // Client is a validated SAML 2.0 Service Provider client.
@@ -818,6 +898,33 @@ func (r ParsedLogoutResponse) MarshalJSON() ([]byte, error) {
 // scaler-tech/laravel-saml2.
 type Client struct {
 	config ClientConfig
+}
+
+// String returns a redacted representation of c.
+func (c *Client) String() string {
+	if c == nil {
+		return "saml2.Client{<nil>}"
+	}
+	return fmt.Sprintf("saml2.Client{Config:%s}", c.config.String())
+}
+
+// GoString returns a redacted Go-syntax representation of c.
+func (c *Client) GoString() string { return c.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (c *Client) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, c.String()) }
+
+// LogValue returns a redacted slog value.
+func (c *Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// MarshalJSON encodes only redacted client configuration metadata.
+func (c *Client) MarshalJSON() ([]byte, error) {
+	if c == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(struct {
+		Config ClientConfig `json:"config"`
+	}{c.config})
 }
 
 // NewClient validates cfg and returns an immutable Client.
@@ -954,9 +1061,18 @@ func (c *Client) BuildAuthnRequest(opts AuthnRequestOptions) (AuthnRequestResult
 		rsPtr = &rs
 	}
 
-	redirectURL, err := BuildRedirectURL(c.config.IDP.SSOURL, "SAMLRequest", unsignedXML, rsPtr, redirectKey, redirectAlg)
-	if err != nil {
-		return AuthnRequestResult{}, err
+	ssoBinding := c.config.IDP.SSOBinding
+	if ssoBinding == "" {
+		ssoBinding = BindingHTTPRedirect
+	}
+
+	var redirectURL string
+	if ssoBinding == BindingHTTPRedirect {
+		var err error
+		redirectURL, err = BuildRedirectURL(c.config.IDP.SSOURL, "SAMLRequest", unsignedXML, rsPtr, redirectKey, redirectAlg)
+		if err != nil {
+			return AuthnRequestResult{}, err
+		}
 	}
 
 	postXML := unsignedXML
@@ -964,6 +1080,7 @@ func (c *Client) BuildAuthnRequest(opts AuthnRequestOptions) (AuthnRequestResult
 		if c.config.SP.PrivateKey == nil {
 			return AuthnRequestResult{}, newError(ErrConfiguration, "SP PrivateKey is required when AuthnRequestsSigned is true")
 		}
+		var err error
 		postXML, err = SignEnvelopedXML(
 			unsignedXML,
 			c.config.SP.PrivateKey,
@@ -986,6 +1103,7 @@ func (c *Client) BuildAuthnRequest(opts AuthnRequestOptions) (AuthnRequestResult
 
 	return AuthnRequestResult{
 		ID:          id,
+		Binding:     ssoBinding,
 		XML:         unsignedXML,
 		RedirectURL: redirectURL,
 		PostBinding: postBinding,
@@ -1288,6 +1406,11 @@ func (c *Client) ProcessResponseXMLAt(rawXML, expectedInResponseTo string, nowUn
 		inResponseTo = scMatch.inResponseTo
 	}
 
+	rawAssertionXML := ""
+	if assertion.StartOffset >= 0 && assertion.EndOffset <= len(doc.RawInput) && assertion.StartOffset < assertion.EndOffset {
+		rawAssertionXML = doc.RawInput[assertion.StartOffset:assertion.EndOffset]
+	}
+
 	return &Assertion{
 		ResponseID:          responseID,
 		AssertionID:         assertionID,
@@ -1303,6 +1426,7 @@ func (c *Client) ProcessResponseXMLAt(rawXML, expectedInResponseTo string, nowUn
 		ReplayCacheUntil:    replayCacheUntil,
 		ResponseSigned:      responseSigned,
 		AssertionSigned:     assertionSigned,
+		RawXML:              rawAssertionXML,
 	}, nil
 }
 
@@ -1325,6 +1449,9 @@ func (c *Client) BuildLogoutRequest(opts LogoutRequestOptions) (LogoutRequestRes
 	sloURL := strings.TrimSpace(c.config.IDP.SLOURL)
 	if sloURL == "" {
 		return LogoutRequestResult{}, newError(ErrSingleLogoutNotSupported, "")
+	}
+	if c.config.IDP.SLOBinding != "" && c.config.IDP.SLOBinding != BindingHTTPRedirect {
+		return LogoutRequestResult{}, newErrorf(ErrInvalidBinding, "unsupported IdP SLOBinding %q (only HTTP-Redirect SLO is supported)", c.config.IDP.SLOBinding)
 	}
 
 	id := opts.RequestID
@@ -1447,6 +1574,9 @@ func (c *Client) BuildLogoutResponseAt(inResponseTo, relayState, statusCode, res
 	if sloRespURL == "" {
 		return LogoutResponseResult{}, newError(ErrSingleLogoutNotSupported, "")
 	}
+	if c.config.IDP.SLOBinding != "" && c.config.IDP.SLOBinding != BindingHTTPRedirect {
+		return LogoutResponseResult{}, newErrorf(ErrInvalidBinding, "unsupported IdP SLOBinding %q (only HTTP-Redirect SLO is supported)", c.config.IDP.SLOBinding)
+	}
 
 	id := responseID
 	if id == "" {
@@ -1545,13 +1675,35 @@ func (c *Client) ProcessLogoutRequestRedirectAt(rawQuery string, nowUnixSecs int
 	}
 
 	skew := int64(c.config.Security.ClockSkew / time.Second)
+	maxAge := int64(DefaultMaxLogoutAge / time.Second)
+	issueInstantRaw, hasIssueInstant := root.Attr("IssueInstant")
+	if !hasIssueInstant || strings.TrimSpace(issueInstantRaw) == "" {
+		return nil, newError(ErrInvalidXML, "LogoutRequest is missing IssueInstant")
+	}
+	issueInstant, err := ParseSAMLTimestamp(issueInstantRaw)
+	if err != nil {
+		return nil, err
+	}
+	if issueInstant > saturatingAddInt64(nowUnixSecs, skew) {
+		return nil, newError(ErrAssertionNotYetValid, "")
+	}
+	ageCutoff := saturatingAddInt64(saturatingAddInt64(issueInstant, maxAge), skew)
+	if nowUnixSecs >= ageCutoff {
+		return nil, newError(ErrAssertionExpired, "")
+	}
+	replayUntil := ageCutoff
+
 	if noaRaw, ok := root.Attr("NotOnOrAfter"); ok {
 		noa, err := ParseSAMLTimestamp(noaRaw)
 		if err != nil {
 			return nil, err
 		}
-		if nowUnixSecs >= saturatingAddInt64(noa, skew) {
+		noaCutoff := saturatingAddInt64(noa, skew)
+		if nowUnixSecs >= noaCutoff {
 			return nil, newError(ErrAssertionExpired, "")
+		}
+		if noaCutoff < replayUntil {
+			replayUntil = noaCutoff
 		}
 	}
 
@@ -1598,21 +1750,40 @@ func (c *Client) ProcessLogoutRequestRedirectAt(rawQuery string, nowUnixSecs int
 		}
 	}
 
+	if c.config.ReplayCache != nil {
+		if err := c.config.ReplayCache.Consume("slo:"+id, time.Unix(replayUntil, 0).UTC()); err != nil {
+			return nil, err
+		}
+	}
+
 	return &ParsedLogoutRequest{
-		ID:             id,
-		Issuer:         issuer,
-		NameID:         nameID,
-		NameIDFormat:   nameIDs[0].AttrValue("Format"),
-		SessionIndexes: sessionIndexes,
-		RelayState:     params.RelayState,
-		HasRelayState:  params.HasRelayState,
+		ID:               id,
+		Issuer:           issuer,
+		IssueInstant:     issueInstant,
+		ReplayCacheUntil: replayUntil,
+		NameID:           nameID,
+		NameIDFormat:     nameIDs[0].AttrValue("Format"),
+		SessionIndexes:   sessionIndexes,
+		RelayState:       params.RelayState,
+		HasRelayState:    params.HasRelayState,
 	}, nil
 }
 
 // ProcessLogoutResponseRedirect verifies and parses an incoming HTTP-Redirect <samlp:LogoutResponse>.
+// expectedInResponseTo must be the non-empty LogoutRequestResult.ID stored when starting SP-initiated logout.
 //
 // PHP equivalent: Slides\Saml2\Auth::sls() / OneLogin\Saml2\LogoutResponse::isValid().
 func (c *Client) ProcessLogoutResponseRedirect(rawQuery, expectedInResponseTo string) (*ParsedLogoutResponse, error) {
+	return c.ProcessLogoutResponseRedirectAt(rawQuery, expectedInResponseTo, time.Now().UTC().Unix())
+}
+
+// ProcessLogoutResponseRedirectAt verifies and parses an incoming HTTP-Redirect <samlp:LogoutResponse>
+// at an explicit Unix timestamp. expectedInResponseTo must be non-empty.
+func (c *Client) ProcessLogoutResponseRedirectAt(rawQuery, expectedInResponseTo string, nowUnixSecs int64) (*ParsedLogoutResponse, error) {
+	if strings.TrimSpace(expectedInResponseTo) == "" {
+		return nil, newError(ErrInvalidInResponseTo, "expectedInResponseTo is required for SP-initiated LogoutResponse correlation")
+	}
+
 	params, err := ParseAndVerifyRedirectQuery(
 		rawQuery,
 		"SAMLResponse",
@@ -1643,8 +1814,25 @@ func (c *Client) ProcessLogoutResponseRedirect(rawQuery, expectedInResponseTo st
 		return nil, newError(ErrInvalidXML, "LogoutResponse is missing non-empty ID")
 	}
 
+	skew := int64(c.config.Security.ClockSkew / time.Second)
+	maxAge := int64(DefaultMaxLogoutAge / time.Second)
+	issueInstantRaw, hasIssueInstant := root.Attr("IssueInstant")
+	if !hasIssueInstant || strings.TrimSpace(issueInstantRaw) == "" {
+		return nil, newError(ErrInvalidXML, "LogoutResponse is missing IssueInstant")
+	}
+	issueInstant, err := ParseSAMLTimestamp(issueInstantRaw)
+	if err != nil {
+		return nil, err
+	}
+	if issueInstant > saturatingAddInt64(nowUnixSecs, skew) {
+		return nil, newError(ErrAssertionNotYetValid, "")
+	}
+	if nowUnixSecs >= saturatingAddInt64(saturatingAddInt64(issueInstant, maxAge), skew) {
+		return nil, newError(ErrAssertionExpired, "")
+	}
+
 	irt, hasIRT := root.Attr("InResponseTo")
-	if expectedInResponseTo != "" && (!hasIRT || irt != expectedInResponseTo) {
+	if !hasIRT || irt != expectedInResponseTo {
 		return nil, newErrorf(ErrInvalidInResponseTo, "expected %q, got %q", expectedInResponseTo, irt)
 	}
 
@@ -1673,6 +1861,7 @@ func (c *Client) ProcessLogoutResponseRedirect(rawQuery, expectedInResponseTo st
 		ID:            id,
 		InResponseTo:  irt,
 		Issuer:        issuer,
+		IssueInstant:  issueInstant,
 		StatusCode:    StatusSuccess,
 		RelayState:    params.RelayState,
 		HasRelayState: params.HasRelayState,

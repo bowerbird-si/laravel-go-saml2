@@ -83,7 +83,7 @@ SAML2_IDP_x509="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
 | `SAML2_REMOVE_FROM_GROUPS` | — | `false` | Application flag for removing groups absent from assertion. |
 | `SAML2_IDP_AUTHNCONTEXT` | — | `"true"` | `"true"` (default context), `"false"` (omit), or space-separated URIs. |
 
-When SP and IdP fields are populated, `Package.Register` validates `Config.ToClientConfig()` eagerly and registers `Config`, `*saml2.Client`, `*laravelsaml2.Auth`, and `*laravelsaml2.Service` for lookup via `laravelsaml2.ConfigFrom(ctx)`, `ClientFrom(ctx)`, `AuthFrom(ctx)`, and `ServiceFrom(ctx)`.
+When SP and IdP fields are populated, `Package.Register` validates `Config.ToClientConfig()` eagerly and registers `Config`, `*saml2.Client`, `*laravelsaml2.Auth`, and `*laravelsaml2.Service` for lookup via `laravelsaml2.ConfigFrom(ctx)`, `ClientFrom(ctx)`, `AuthFrom(ctx)`, and `ServiceFrom(ctx)`. Partial `SAML2_*` configurations and `SAML2_AUTOLOAD_METADATA=true` fail closed at boot with `saml2.ErrConfiguration`. Note that BookStack aliases `SAML2_SP_x509` and `SAML2_SP_x509_KEY` are alias names only and do not implicitly enable request signing — set `SAML2_AUTHN_REQUESTS_SIGNED=true` and `SAML2_LOGOUT_REQUESTS_SIGNED=true` explicitly when signing outgoing requests.
 
 ## Login and ACS flow
 

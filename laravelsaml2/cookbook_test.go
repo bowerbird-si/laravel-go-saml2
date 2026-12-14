@@ -39,6 +39,9 @@ func beginSSO(
 		return "", err
 	}
 	saveRequestID(login.ID)
+	if login.Binding == saml2.BindingHTTPPost {
+		return login.PostBinding.ActionURL, nil
+	}
 	return login.RedirectURL, nil
 }
 
@@ -127,9 +130,12 @@ func finishSPLogout(auth *laravelsaml2.Auth, rawHTTPQuery, expectedLogoutID stri
 	return err
 }
 
-func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string) (string, error) {
+func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string, replayCache saml2.ReplayCache) (string, error) {
 	req, err := auth.SLSRequest(rawHTTPQuery)
 	if err != nil {
+		return "", err
+	}
+	if err := replayCache.Consume("slo:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
 		return "", err
 	}
 	resp, err := auth.LogoutResponse(req.ID, req.RelayState, "")

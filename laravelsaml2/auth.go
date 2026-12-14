@@ -120,6 +120,16 @@ func (u *User) Assertion() *saml2.Assertion {
 	return u.assertion
 }
 
+// RawSAMLAssertion returns the raw verified <saml:Assertion> XML element string.
+//
+// PHP equivalent: Saml2User::getRawSamlAssertion().
+func (u *User) RawSAMLAssertion() string {
+	if u == nil || u.assertion == nil {
+		return ""
+	}
+	return u.assertion.RawXML
+}
+
 // IntendedURL safely validates an optional RelayState redirect URL against allowedOrigins.
 // Returns ("", nil) when relayState is empty or whitespace-only.
 //
@@ -132,25 +142,25 @@ func IntendedURL(relayState string, allowedOrigins []string) (string, error) {
 }
 
 // String returns a redacted representation of u.
-func (u *User) String() string {
-	if u == nil || u.assertion == nil {
+func (u User) String() string {
+	if u.assertion == nil {
 		return "laravelsaml2.User{<nil>}"
 	}
 	return fmt.Sprintf("laravelsaml2.User{Assertion:%s}", u.assertion.String())
 }
 
 // GoString returns a redacted Go-syntax representation of u.
-func (u *User) GoString() string { return u.String() }
+func (u User) GoString() string { return u.String() }
 
 // Format writes the redacted representation for every fmt verb.
-func (u *User) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, u.String()) }
+func (u User) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, u.String()) }
 
 // LogValue returns a redacted slog value.
-func (u *User) LogValue() slog.Value { return slog.StringValue(u.String()) }
+func (u User) LogValue() slog.Value { return slog.StringValue(u.String()) }
 
 // MarshalJSON encodes only the redacted assertion metadata.
-func (u *User) MarshalJSON() ([]byte, error) {
-	if u == nil || u.assertion == nil {
+func (u User) MarshalJSON() ([]byte, error) {
+	if u.assertion == nil {
 		return []byte("null"), nil
 	}
 	return json.Marshal(struct {
@@ -163,6 +173,33 @@ func (u *User) MarshalJSON() ([]byte, error) {
 // PHP equivalent: Slides\Saml2\Auth in scaler-tech/laravel-saml2.
 type Auth struct {
 	client *saml2.Client
+}
+
+// String returns a redacted representation of a.
+func (a *Auth) String() string {
+	if a == nil {
+		return "laravelsaml2.Auth{<nil>}"
+	}
+	return fmt.Sprintf("laravelsaml2.Auth{Client:%s}", a.client.String())
+}
+
+// GoString returns a redacted Go-syntax representation of a.
+func (a *Auth) GoString() string { return a.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (a *Auth) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, a.String()) }
+
+// LogValue returns a redacted slog value.
+func (a *Auth) LogValue() slog.Value { return slog.StringValue(a.String()) }
+
+// MarshalJSON encodes only the redacted client metadata.
+func (a *Auth) MarshalJSON() ([]byte, error) {
+	if a == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(struct {
+		Client *saml2.Client `json:"client"`
+	}{a.client})
 }
 
 // NewAuth wraps a validated *saml2.Client.
@@ -240,10 +277,16 @@ func (a *Auth) SLSRequestAt(rawQuery string, nowUnixSecs int64) (*saml2.ParsedLo
 }
 
 // SLSResponse verifies and parses an incoming HTTP-Redirect LogoutResponse.
+// expectedInResponseTo must be the non-empty LogoutRequestResult.ID stored when starting logout.
 //
 // PHP equivalent: Slides\Saml2\Auth::sls() (response branch).
 func (a *Auth) SLSResponse(rawQuery, expectedInResponseTo string) (*saml2.ParsedLogoutResponse, error) {
 	return a.client.ProcessLogoutResponseRedirect(rawQuery, expectedInResponseTo)
+}
+
+// SLSResponseAt is the deterministic-time variant of SLSResponse for testing.
+func (a *Auth) SLSResponseAt(rawQuery, expectedInResponseTo string, nowUnixSecs int64) (*saml2.ParsedLogoutResponse, error) {
+	return a.client.ProcessLogoutResponseRedirectAt(rawQuery, expectedInResponseTo, nowUnixSecs)
 }
 
 // Metadata generates local Service Provider metadata XML.

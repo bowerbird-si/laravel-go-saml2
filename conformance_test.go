@@ -1,6 +1,7 @@
 package saml2_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -416,10 +417,38 @@ func TestConformanceAuthnRequest(t *testing.T) {
 					t.Errorf("attr %s mismatch: got %q, want %q", attr, goDoc.Root.AttrValue(attr), phpDoc.Root.AttrValue(attr))
 				}
 			}
-			goHasNID := len(goDoc.Root.DirectChildren(saml2.NSSAMLP, "NameIDPolicy")) > 0
-			phpHasNID := len(phpDoc.Root.DirectChildren(saml2.NSSAMLP, "NameIDPolicy")) > 0
-			if goHasNID != phpHasNID {
-				t.Errorf("NameIDPolicy presence mismatch: got %t, want %t", goHasNID, phpHasNID)
+			goIssuers := goDoc.Root.DirectChildren(saml2.NSSAML, "Issuer")
+			phpIssuers := phpDoc.Root.DirectChildren(saml2.NSSAML, "Issuer")
+			if len(goIssuers) != 1 || len(phpIssuers) != 1 {
+				t.Fatalf("expected 1 Issuer in both Go (%d) and PHP (%d)", len(goIssuers), len(phpIssuers))
+			}
+			goIssuerText, _ := saml2.StrictElementText(goIssuers[0], "saml:Issuer")
+			phpIssuerText, _ := saml2.StrictElementText(phpIssuers[0], "saml:Issuer")
+			if goIssuerText != phpIssuerText {
+				t.Errorf("Issuer mismatch: got %q, want %q", goIssuerText, phpIssuerText)
+			}
+
+			goNIDs := goDoc.Root.DirectChildren(saml2.NSSAMLP, "NameIDPolicy")
+			phpNIDs := phpDoc.Root.DirectChildren(saml2.NSSAMLP, "NameIDPolicy")
+			if len(goNIDs) != len(phpNIDs) {
+				t.Errorf("NameIDPolicy presence mismatch: got %d, want %d", len(goNIDs), len(phpNIDs))
+			} else if len(goNIDs) == 1 {
+				for _, attr := range []string{"Format", "AllowCreate"} {
+					if goNIDs[0].AttrValue(attr) != phpNIDs[0].AttrValue(attr) {
+						t.Errorf("NameIDPolicy/@%s mismatch: got %q, want %q", attr, goNIDs[0].AttrValue(attr), phpNIDs[0].AttrValue(attr))
+					}
+				}
+			}
+
+			if built.Binding != saml2.BindingHTTPRedirect {
+				t.Errorf("Binding = %q, want %q", built.Binding, saml2.BindingHTTPRedirect)
+			}
+			decodedPost, err := base64.StdEncoding.DecodeString(built.PostBinding.SAMLMessage)
+			if err != nil {
+				t.Fatalf("decode PostBinding.SAMLMessage: %v", err)
+			}
+			if string(decodedPost) != built.XML {
+				t.Errorf("decoded PostBinding XML differs from built.XML")
 			}
 
 			var goCtxs, phpCtxs []string

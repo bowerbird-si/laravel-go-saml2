@@ -50,15 +50,21 @@ Review XML parser hardening, XSW 1–8 defenses, XML-DSig algorithm pinning, `cr
 When interoperating with existing [`github.com/crewjam/saml`](https://github.com/crewjam/saml)
 callers, `Client.CrewjamServiceProvider()` configures `*crewjamsaml.ServiceProvider` with:
 
-- `RejectSHA1Signatures: true` and `RejectUnknownConditions: true`.
+- `RejectSHA1Signatures: true`, `RejectUnknownConditions: true`, and `RejectExpiredIDPMetadata: true`.
 - `IDPMetadata` synthesized from the pinned `IDPConfig.Certificates` (ignoring incoming
   `<ds:KeyInfo>`).
+- `ReplayCache` wired through an adapter to `ClientConfig.ReplayCache` when configured.
 - `StrictSignatureVerifier` wired as `ServiceProvider.SignedElementVerifier`, routing signature
   verification through `laravel-go-saml2`'s single-pass strict XML parser, Exclusive C14N,
-  pinned algorithm/key checks, and XSW structural rules.
+  pinned algorithm/key checks, XSW single-direct-`<Assertion>` invariant, and assertion-signature
+  enforcement (`WantAssertionsSigned`).
+- Fail-closed policy check: `CrewjamServiceProvider()` returns `saml2.ErrConfiguration` if
+  `WantMessagesSigned` is `true`, because `crewjam/saml` accepts assertion-only signatures when
+  the outer Response is unsigned.
 
-For per-client clock skew, strict XML 1.0 §2.3 whitespace validation on `<saml:Conditions>`, and
-exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or `laravelsaml2.Auth` directly.
+For `WantMessagesSigned`, per-client clock skew, strict XML 1.0 §2.3 whitespace validation on
+`<saml:Conditions>`, and exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or
+`laravelsaml2.Auth` directly.
 
 ## Protocol checks
 
@@ -69,8 +75,9 @@ exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or `laravelsa
   `<saml:AuthnStatement>`, and its `SessionNotOnOrAfter` (when present) must not have passed,
   allowing for the clock skew (`ErrInvalidAuthnStatementCount`, `ErrSessionExpired`).
 - **Conditions fail closed:** every child and attribute of `<saml:Conditions>` is inspected.
-  `AudienceRestriction`, `OneTimeUse`, and `ProxyRestriction` are evaluated with strict XML 1.0
-  §2.3 whitespace checks; any unknown condition (including `<saml:Condition xsi:type="...">`),
+  `AudienceRestriction`, `OneTimeUse` (validated structurally; actual replay prevention is enforced
+  by `ClientConfig.ReplayCache` or the caller), and `ProxyRestriction` are evaluated with strict
+  XML 1.0 §2.3 whitespace checks; any unknown condition (including `<saml:Condition xsi:type="...">`),
   unknown attribute, or stray text rejects the assertion (`ErrUnsupportedCondition`, SAML Core
   §2.5.1.1).
 - **Clock skew cap:** `SecurityConfig.ClockSkew` defaults to 180 seconds and is capped at 600.
@@ -83,9 +90,12 @@ exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or `laravelsa
   percent-encoded binding parameter names, `+` in parameter names, lone `SigAlg`/`Signature`, and a
   query carrying both `SAMLRequest` and `SAMLResponse` are rejected. Raw query and per-parameter
   sizes are checked before Base64 decoding or signature verification.
-- **Signed logout messages are bound to the SLS endpoint:** a signed HTTP-Redirect `LogoutRequest`
-  or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a matching `Destination` (SAML
-  Bindings §3.4.5.2).
+- **Signed logout messages are bound to the SLS endpoint, fresh, and correlated:** a signed
+  HTTP-Redirect `LogoutRequest` or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a
+  matching `Destination` (SAML Bindings §3.4.5.2), `IssueInstant` must fall within
+  `DefaultMaxLogoutAge` (15 minutes) plus clock skew, `ProcessLogoutRequestRedirect*` computes
+  `ReplayCacheUntil` and enforces `ClientConfig.ReplayCache` when configured, and
+  `ProcessLogoutResponseRedirect*` requires a non-empty `expectedInResponseTo`.
 - **IdP metadata keys:** `<md:KeyDescriptor>` `use` must be `signing`, `encryption`, or absent
   (both); any other value rejects the metadata fail-closed.
 - **HTTPS endpoints:** every SP and IdP endpoint URL, including those from IdP metadata, must be an
