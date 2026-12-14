@@ -1,0 +1,114 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "scaler-tech/laravel-saml2"
+version = "2.7.2"
+commit = "765b4bb0c56c1fb13b14779e843cd935c5b2eb6a"     # the full commit SHA of that release
+license = "MIT"
+url = "https://github.com/scaler-tech/laravel-saml2"
+
+[fixtures]
+# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
+# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
+count = 34
+source = "github.com/bowerbird-si/laravel-rust-saml2@7cec6f1eb3949460985c1f256d4189ad69421bf0:conformance"
+path = "testdata/conformance"
+
+[parity]
+level = "partial"
+verified = 2026-12-14
+
+# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
+# row's status and tests for this port; the ids stay the owner's.
+
+[[ability]]
+id = "exclusive-c14n"
+upstream = "DOMNode::C14N(true, ...) Exclusive XML Canonicalization 1.0 (xml-exc-c14n# and WithComments)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xmldsig-enveloped-verification"
+upstream = "OneLogin\\Saml2\\Utils::validateSign() / Response signature verification (RSA-SHA256/384/512, ECDSA-SHA256/384)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "algorithm-pinning-and-no-fingerprint-only"
+upstream = "OneLogin\\Saml2\\Settings security defaults (SHA-1 algorithms and certFingerprint-only validation)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xsw-and-comment-splitting-defense"
+upstream = "OneLogin\\Saml2\\Response XML Signature Wrapping, duplicate ID, and comment-splitting checks"
+status = "planned"
+core = true
+
+[[ability]]
+id = "response-claim-and-attribute-extraction"
+upstream = "Slides\\Saml2\\Auth::acs(), Saml2User::getUserId(), getNameId(), getSessionIndex(), getAttributes(), getAttributesWithFriendlyName(), parseAttributes()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fail-closed-assertion-conditions"
+upstream = "OneLogin\\Saml2\\Response::isValid() Conditions handling (AudienceRestriction only; other conditions ignored)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "unsolicited-response-in-response-to"
+upstream = "OneLogin\\Saml2\\Response::isValid() InResponseTo handling when no request ID is expected"
+status = "planned"
+core = false
+
+[[ability]]
+id = "encrypted-assertions"
+upstream = "OneLogin\\Saml2\\Response XML Encryption (`<saml:EncryptedAssertion>` and `<saml:EncryptedID>`)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "authn-request-and-bindings"
+upstream = "Slides\\Saml2\\Auth::login(), OneLogin\\Saml2\\AuthnRequest, HTTP-Redirect DEFLATE+Base64+RFC3986 and HTTP-POST"
+status = "planned"
+core = true
+
+[[ability]]
+id = "sp-metadata-generation"
+upstream = "Slides\\Saml2\\Auth::getMetadata(), OneLogin\\Saml2\\Metadata::builder(), addX509KeyDescriptors(), signMetadata()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "idp-metadata-parsing"
+upstream = "OneLogin\\Saml2\\IdPMetadataParser::parseXML() (entityID, SSO/SLO endpoints, rollover certs, NameIDFormat)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "endpoint-url-validation"
+upstream = "OneLogin\\Saml2\\Settings endpoint URLs and IdPMetadataParser Location values (accepted without scheme checks)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "single-logout-slo"
+upstream = "Slides\\Saml2\\Auth::logout(), Auth::sls(), OneLogin\\Saml2\\LogoutRequest and LogoutResponse HTTP-Redirect signature verification"
+status = "planned"
+core = true
+
+[[ability]]
+id = "relay-state-validation"
+upstream = "Saml2User::getIntendedUrl() (unvalidated RelayState redirect)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "laravel-service-provider-config-and-routes"
+upstream = "Slides\\Saml2\\ServiceProvider, config/saml2.php, multi-tenant Eloquent Tenant model, Artisan commands, and built-in routes"
+status = "planned"
+core = false

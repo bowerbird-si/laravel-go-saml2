@@ -1,0 +1,106 @@
+{
+    "group": "authn_request",
+    "php_version": "8.4.27",
+    "packages": {
+        "onelogin/php-saml": "4.6.0",
+        "paragonie/constant_time_encoding": "v3.1.5",
+        "paragonie/random_compat": "v9.99.100",
+        "phpseclib/phpseclib": "3.0.59",
+        "robrichards/xmlseclibs": "4.0.2"
+    },
+    "cases": [
+        {
+            "id": "authn-default-redirect",
+            "input": {
+                "id": "authn-default-redirect",
+                "force_authn": false,
+                "is_passive": false,
+                "set_name_id_policy": true,
+                "requested_authn_context": true,
+                "relay_state": "/dashboard",
+                "idp_sso_url": "https://idp.example.com/sso"
+            },
+            "expected": {
+                "id": "ONELOGIN_36d620f2888c8f294363c0503d3f3365de51efce",
+                "xml": "<samlp:AuthnRequest\n    xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"\n    xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"\n    ID=\"ONELOGIN_36d620f2888c8f294363c0503d3f3365de51efce\"\n    Version=\"2.0\"\n\n    IssueInstant=\"2026-01-01T00:00:00Z\"\n    Destination=\"https://idp.example.com/sso\"\n    ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\"\n    AssertionConsumerServiceURL=\"https://sp.example.com/saml2/acs\">\n    <saml:Issuer>https://sp.example.com/saml2/metadata</saml:Issuer>\n    <samlp:NameIDPolicy\n        Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:persistent\"\n        AllowCreate=\"true\" />\n    <samlp:RequestedAuthnContext Comparison=\"exact\">\n        <saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef>\n    </samlp:RequestedAuthnContext>\n</samlp:AuthnRequest>",
+                "deflated_base64": "fVPBjtowEL3zFSh3SDZZImpBJBa2LRKFCNIeeqlce7JrKbFdz6RL/36dhC10VcWyZOl53vO8mfECeV1ZtmroWR/hVwNIo7Ff57rSyLrLZdA4zQxHhUzzGpCRYKfVlx2LpxGzzpARpgre0YZZHBEcKaN72nazDA77x93h03b/I0llGkdlPJ/PxbyMP9wnaSKiWZTIpEySdCZhdgelgJ76DRx6nWXgZYNRr4bYwFYjcU0ej+J0Et35XUQR6/b3nrrxZpXm1NGfiSyyMFTSTuHMa1vBVJg6RDR9dH4x+qC0VPpp2N/PPgjZ56LIJ/nhVPQiqzffa6OxqcGdwP1WAr4ed9cU8F0GvppxyAUGWaexaAHWmXTZIKcG4pITX4S3lKuIZXuf+XaTm0qJPx3ero/G1ZyGDbaIkpOyC2W2bQISaAr+qqyqyrysHXCCZUCugWAc/vP2ZdxAdsPnC0JwpvHa1JY7hW1PvCNBF9dX57fh68pP0hHKbHDYBBNtnIdzf7wYJ9tmgvBvF45rtMbRpUb/Fe+zDgfSzkZv17c/KXsF",
+                "redirect_url": "https://idp.example.com/sso?SAMLRequest=fVPBjtowEL3zFSh3SDZZImpBJBa2LRKFCNIeeqlce7JrKbFdz6RL%2F36dhC10VcWyZOl53vO8mfECeV1ZtmroWR%2FhVwNIo7Ff57rSyLrLZdA4zQxHhUzzGpCRYKfVlx2LpxGzzpARpgre0YZZHBEcKaN72nazDA77x93h03b%2FI0llGkdlPJ%2FPxbyMP9wnaSKiWZTIpEySdCZhdgelgJ76DRx6nWXgZYNRr4bYwFYjcU0ej%2BJ0Et35XUQR6%2Fb3nrrxZpXm1NGfiSyyMFTSTuHMa1vBVJg6RDR9dH4x%2BqC0VPpp2N%2FPPgjZ56LIJ%2FnhVPQiqzffa6OxqcGdwP1WAr4ed9cU8F0GvppxyAUGWaexaAHWmXTZIKcG4pITX4S3lKuIZXuf%2BXaTm0qJPx3ero%2FG1ZyGDbaIkpOyC2W2bQISaAr%2BqqyqyrysHXCCZUCugWAc%2FvP2ZdxAdsPnC0JwpvHa1JY7hW1PvCNBF9dX57fh68pP0hHKbHDYBBNtnIdzf7wYJ9tmgvBvF45rtMbRpUb%2FFe%2BzDgfSzkZv17c%2FKXsF&RelayState=%2Fdashboard"
+            }
+        },
+        {
+            "id": "authn-force-and-passive",
+            "input": {
+                "id": "authn-force-and-passive",
+                "force_authn": true,
+                "is_passive": true,
+                "set_name_id_policy": true,
+                "requested_authn_context": true,
+                "relay_state": null,
+                "idp_sso_url": "https://idp.example.com/sso"
+            },
+            "expected": {
+                "id": "ONELOGIN_ec995ca8dcc860c9655b426e6f48219a33f8a851",
+                "xml": "<samlp:AuthnRequest\n    xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"\n    xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"\n    ID=\"ONELOGIN_ec995ca8dcc860c9655b426e6f48219a33f8a851\"\n    Version=\"2.0\"\n\n    ForceAuthn=\"true\"\n    IsPassive=\"true\"\n    IssueInstant=\"2026-01-01T00:00:00Z\"\n    Destination=\"https://idp.example.com/sso\"\n    ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\"\n    AssertionConsumerServiceURL=\"https://sp.example.com/saml2/acs\">\n    <saml:Issuer>https://sp.example.com/saml2/metadata</saml:Issuer>\n    <samlp:NameIDPolicy\n        Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:persistent\"\n        AllowCreate=\"true\" />\n    <samlp:RequestedAuthnContext Comparison=\"exact\">\n        <saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef>\n    </samlp:RequestedAuthnContext>\n</samlp:AuthnRequest>",
+                "deflated_base64": "fVPBjtowEL3zFSh3SMguUbAgEoVti0QhgmwPvVReZ9i1lNipZ7JL/76OEwq7WiXyafzem3lvnDnysqjYsqYXdYA/NSANhvY7l4VC5i4XXm0U0xwlMsVLQEaCHZc/tiwcB6wymrTQhfeB1s/iiGBIatXSNuuFt989bPffNrvfIGazqeBxLkQcBWIWTadP92EE0ek+Diczfnd3ink8nbTUn2DQ6iw8K+sNXOmrNgKco4VHpoauB6a2q3yF90WsYaOQuCIrEYTRKJjYkwUBc+dXi1vbXKTi5Dq9EFXIfF/m1RjOvKwKGAtd+oi6RaddJl+kyqV67o/iqQUh+55l6SjdH7NWZHmJaKUV1iWYI5hXKeDxsL2OgB8msMGHPhfoJU5j3hSYM2mSXk4JxHNOfO7fUq4iFdvZyTfrVBdS/HX1LuqSU7/BpiLz0clBWdXsCwkUef9VlkWh31YGOF2WM/Tf9e5eJuRuqzYQgjMNV7qsuJHY7MQ6EtS5vjq/ha8Ku/4DnJLedymYaHC23LyWN23yZpkgbO/McIWVNtRl9Kl4O7XfM3YyuFzf/nTJPw==",
+                "redirect_url": "https://idp.example.com/sso?SAMLRequest=fVPBjtowEL3zFSh3SMguUbAgEoVti0QhgmwPvVReZ9i1lNipZ7JL%2F76OEwq7WiXyafzem3lvnDnysqjYsqYXdYA%2FNSANhvY7l4VC5i4XXm0U0xwlMsVLQEaCHZc%2FtiwcB6wymrTQhfeB1s%2FiiGBIatXSNuuFt989bPffNrvfIGazqeBxLkQcBWIWTadP92EE0ek%2BDiczfnd3ink8nbTUn2DQ6iw8K%2BsNXOmrNgKco4VHpoauB6a2q3yF90WsYaOQuCIrEYTRKJjYkwUBc%2BdXi1vbXKTi5Dq9EFXIfF%2Fm1RjOvKwKGAtd%2Boi6RaddJl%2BkyqV67o%2FiqQUh%2B55l6SjdH7NWZHmJaKUV1iWYI5hXKeDxsL2OgB8msMGHPhfoJU5j3hSYM2mSXk4JxHNOfO7fUq4iFdvZyTfrVBdS%2FHX1LuqSU7%2FBpiLz0clBWdXsCwkUef9VlkWh31YGOF2WM%2FTf9e5eJuRuqzYQgjMNV7qsuJHY7MQ6EtS5vjq%2Fha8Ku%2F4DnJLedymYaHC23LyWN23yZpkgbO%2FMcIWVNtRl9Kl4O7XfM3YyuFzf%2FnTJPw%3D%3D"
+            }
+        },
+        {
+            "id": "authn-no-nameid-policy-no-authn-ctx",
+            "input": {
+                "id": "authn-no-nameid-policy-no-authn-ctx",
+                "force_authn": false,
+                "is_passive": false,
+                "set_name_id_policy": false,
+                "requested_authn_context": false,
+                "relay_state": "/books/overview",
+                "idp_sso_url": "https://idp.example.com/sso"
+            },
+            "expected": {
+                "id": "ONELOGIN_a4800a8f711c08001f0f7f739af2b0f8e5fdc343",
+                "xml": "<samlp:AuthnRequest\n    xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"\n    xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"\n    ID=\"ONELOGIN_a4800a8f711c08001f0f7f739af2b0f8e5fdc343\"\n    Version=\"2.0\"\n\n    IssueInstant=\"2026-01-01T00:00:00Z\"\n    Destination=\"https://idp.example.com/sso\"\n    ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\"\n    AssertionConsumerServiceURL=\"https://sp.example.com/saml2/acs\">\n    <saml:Issuer>https://sp.example.com/saml2/metadata</saml:Issuer>\n</samlp:AuthnRequest>",
+                "deflated_base64": "fZHBTgIxEIbvPIXZO2x3QcEGSFCMkiAQWD14MUN3Kk227drpGh7futWoHJjMoZ3O92f+zphAVzWfNf5gtvjeIPnORYijrgzx9nGSNM5wC6SIG9BI3Au+mz0ued5jvHbWW2Gr5AQ7TwEROq+sidhiPknWq7vl+n6xeoXBiDEYyWGWCRaOmWRyKIf9a5D5nskRXspS9Af9iD6jo6AzSYJs0olqRA0uDHkwPtRZftVlWciCMd7mS0Tnwawy4Fv84H1NPE1VWffwCLqusCesTols7N58G71RplTm7by/fWwi/lAUm+5mvSuiyOzH96011Gh0O3QfSuDTdvk7Ap1MEH4zT0FQMm01xl8F3pp007OMRg8leBinf5FOvP5f+vQT",
+                "redirect_url": "https://idp.example.com/sso?SAMLRequest=fZHBTgIxEIbvPIXZO2x3QcEGSFCMkiAQWD14MUN3Kk227drpGh7futWoHJjMoZ3O92f%2BzphAVzWfNf5gtvjeIPnORYijrgzx9nGSNM5wC6SIG9BI3Au%2Bmz0ued5jvHbWW2Gr5AQ7TwEROq%2BsidhiPknWq7vl%2Bn6xeoXBiDEYyWGWCRaOmWRyKIf9a5D5nskRXspS9Af9iD6jo6AzSYJs0olqRA0uDHkwPtRZftVlWciCMd7mS0Tnwawy4Fv84H1NPE1VWffwCLqusCesTols7N58G71RplTm7by%2FfWwi%2FlAUm%2B5mvSuiyOzH96011Gh0O3QfSuDTdvk7Ap1MEH4zT0FQMm01xl8F3pp007OMRg8leBinf5FOvP5f%2BvQT&RelayState=%2Fbooks%2Foverview"
+            }
+        },
+        {
+            "id": "authn-custom-relay-state-and-special-chars",
+            "input": {
+                "id": "authn-custom-relay-state-and-special-chars",
+                "force_authn": false,
+                "is_passive": false,
+                "set_name_id_policy": true,
+                "requested_authn_context": true,
+                "relay_state": "https://sp.example.com/books?page=2&sort=title+asc",
+                "idp_sso_url": "https://idp.example.com/sso?tenant=acme"
+            },
+            "expected": {
+                "id": "ONELOGIN_734d6569a98cb11e8692c124ed6a3070eaed0717",
+                "xml": "<samlp:AuthnRequest\n    xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"\n    xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"\n    ID=\"ONELOGIN_734d6569a98cb11e8692c124ed6a3070eaed0717\"\n    Version=\"2.0\"\n\n    IssueInstant=\"2026-01-01T00:00:00Z\"\n    Destination=\"https://idp.example.com/sso?tenant=acme\"\n    ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\"\n    AssertionConsumerServiceURL=\"https://sp.example.com/saml2/acs\">\n    <saml:Issuer>https://sp.example.com/saml2/metadata</saml:Issuer>\n    <samlp:NameIDPolicy\n        Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:persistent\"\n        AllowCreate=\"true\" />\n    <samlp:RequestedAuthnContext Comparison=\"exact\">\n        <saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef>\n    </samlp:RequestedAuthnContext>\n</samlp:AuthnRequest>",
+                "deflated_base64": "fVPbjtowEH3nK1DeIZfdhsWCVBR6QaIQAe1DX6pZZ7ZrKbZTz6RL/75OwhZ2tYplydLxnOM5M+MZgS4rsaj50ezxd43Eg6FfJ10aEu3lPKidERZIkTCgkQRLcVh83YhkHInKWbbSlsErWj8LiNCxsqajrVfzYLf9uNl9Xm9/Tm5ui/RdOoXpnbyPY7xLp4mMk1ssUriJJhECFtEknnTU7+jI68wDLxsMOjWiGteGGAx7PErSURT7fYwi0e4fHXXlzSoD3NIfmSsSYaiKaown0FWJY2l1SGTfM5pGCqTGjpmfTX9QplDmV7/X+y6IxJfjMR/lu8OxE1k812BpDdUa3QHdHyXx235zSYdeZeMrm4QgKchajVkDiNawy3o5GhkKYJiF15SLSCW2PvP1Krelkn9bvFmfrNPA/QYbRBWjhzZUVE1DyJeMg/8qi7K0T0uHwDgP2NUYDMMXb59HD4t2EH1BGE88XFpdgVPU9Mc7knx2fXF+Hb4s/VTt8SHrHTwpZBPn4dwfT9YVTTNR+rePDgxV1vG5Rm+Kd1mHPWlng+fr61+V/QM=",
+                "redirect_url": "https://idp.example.com/sso?tenant=acme&SAMLRequest=fVPbjtowEH3nK1DeIZfdhsWCVBR6QaIQAe1DX6pZZ7ZrKbZTz6RL%2F75OwhZ2tYplydLxnOM5M%2BMZgS4rsaj50ezxd43Eg6FfJ10aEu3lPKidERZIkTCgkQRLcVh83YhkHInKWbbSlsErWj8LiNCxsqajrVfzYLf9uNl9Xm9%2FTm5ui%2FRdOoXpnbyPY7xLp4mMk1ssUriJJhECFtEknnTU7%2BjI68wDLxsMOjWiGteGGAx7PErSURT7fYwi0e4fHXXlzSoD3NIfmSsSYaiKaown0FWJY2l1SGTfM5pGCqTGjpmfTX9QplDmV7%2FX%2By6IxJfjMR%2Flu8OxE1k812BpDdUa3QHdHyXx235zSYdeZeMrm4QgKchajVkDiNawy3o5GhkKYJiF15SLSCW2PvP1Krelkn9bvFmfrNPA%2FQYbRBWjhzZUVE1DyJeMg%2F8qi7K0T0uHwDgP2NUYDMMXb59HD4t2EH1BGE88XFpdgVPU9Mc7knx2fXF%2BHb4s%2FVTt8SHrHTwpZBPn4dwfT9YVTTNR%2BrePDgxV1vG5Rm%2BKd1mHPWlng%2Bfr61%2BV%2FQM%3D&RelayState=https%3A%2F%2Fsp.example.com%2Fbooks%3Fpage%3D2%26sort%3Dtitle%2Basc"
+            }
+        },
+        {
+            "id": "authn-multiple-authn-contexts",
+            "input": {
+                "id": "authn-multiple-authn-contexts",
+                "force_authn": false,
+                "is_passive": false,
+                "set_name_id_policy": true,
+                "requested_authn_context": [
+                    "urn:federation:authentication:windows",
+                    "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport"
+                ],
+                "relay_state": "/secure",
+                "idp_sso_url": "https://idp.example.com/sso"
+            },
+            "expected": {
+                "id": "ONELOGIN_5757350ed06f123a2f909d89298a5839fec5df61",
+                "xml": "<samlp:AuthnRequest\n    xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"\n    xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"\n    ID=\"ONELOGIN_5757350ed06f123a2f909d89298a5839fec5df61\"\n    Version=\"2.0\"\n\n    IssueInstant=\"2026-01-01T00:00:00Z\"\n    Destination=\"https://idp.example.com/sso\"\n    ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\"\n    AssertionConsumerServiceURL=\"https://sp.example.com/saml2/acs\">\n    <saml:Issuer>https://sp.example.com/saml2/metadata</saml:Issuer>\n    <samlp:NameIDPolicy\n        Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:persistent\"\n        AllowCreate=\"true\" />    <samlp:RequestedAuthnContext Comparison=\"exact\">\n        <saml:AuthnContextClassRef>urn:federation:authentication:windows</saml:AuthnContextClassRef>\n        <saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef>\n    </samlp:RequestedAuthnContext>\n</samlp:AuthnRequest>",
+                "deflated_base64": "jVNRb9owEH7nV6C8Q0JQKLEgEoN2Q2IQQdqHvUyefVktJXbmuwz27+ckdKCqpbMsRTl/3+f77s4z5GVRsUVNz3oPv2pA6vXdOpWFRtYezr3aamY4KmSal4CMBDssvm5YOAxYZQ0ZYQrvFe02iyOCJWV0R1uv5t5ue7/ZfV5vv0d30d04CkAGk3wUjnmYx0Esp3EYT3k0Hcc5iEjmk1FHfQKLTmfuOVmv16kh1rDWSFyTiwfhZBCM3M6CgLX7W0ddObNKc2rpz0QVMt9XshrCiZdVAUNhSh/RdOj0bPST0lLpn7f9/ehAyL5kWTpId4esE1m8+F4ajXUJ9gD2txLwuN9cUsBXGbhqhj4X6CWtxqwJsNakTW5ySiAuOfGZf025iFRs6zJfr1JTKPGnjTfrwdiS022DTUTJQd5CWdU0AQk0ef9UFkVhjksLnGDuka3B6/vJ1dXnaQPZzp6rB8GJ+ktTVtwqbFriDAk6m74Yv4YvCzdIe8iTJtUcJNi2m4w7jEtGie736Lphjnguw5sC/3vJuwMtmGhwLpy6z9FY2QwMCGcws1xjZSx9mEAHeKc2Se/l+Pq1Jn8B",
+                "redirect_url": "https://idp.example.com/sso?SAMLRequest=jVNRb9owEH7nV6C8Q0JQKLEgEoN2Q2IQQdqHvUyefVktJXbmuwz27%2BckdKCqpbMsRTl%2F3%2Bf77s4z5GVRsUVNz3oPv2pA6vXdOpWFRtYezr3aamY4KmSal4CMBDssvm5YOAxYZQ0ZYQrvFe02iyOCJWV0R1uv5t5ue7%2FZfV5vv0d30d04CkAGk3wUjnmYx0Esp3EYT3k0Hcc5iEjmk1FHfQKLTmfuOVmv16kh1rDWSFyTiwfhZBCM3M6CgLX7W0ddObNKc2rpz0QVMt9XshrCiZdVAUNhSh%2FRdOj0bPST0lLpn7f9%2FehAyL5kWTpId4esE1m8%2BF4ajXUJ9gD2txLwuN9cUsBXGbhqhj4X6CWtxqwJsNakTW5ySiAuOfGZf025iFRs6zJfr1JTKPGnjTfrwdiS022DTUTJQd5CWdU0AQk0ef9UFkVhjksLnGDuka3B6%2FvJ1dXnaQPZzp6rB8GJ%2BktTVtwqbFriDAk6m74Yv4YvCzdIe8iTJtUcJNi2m4w7jEtGie736Lphjnguw5sC%2F3vJuwMtmGhwLpy6z9FY2QwMCGcws1xjZSx9mEAHeKc2Se%2Fl%2BPq1Jn8B&RelayState=%2Fsecure"
+            }
+        }
+    ]
+}
