@@ -15,7 +15,7 @@ source = "github.com/bowerbird-si/laravel-rust-saml2@7cec6f1eb3949460985c1f256d4
 path = "testdata/conformance"
 
 [parity]
-level = "core"
+level = "full"
 verified = 2026-12-14
 
 [[ability]]
@@ -204,5 +204,12 @@ tests = [
 [[ability]]
 id = "laravel-service-provider-config-and-routes"
 upstream = "Slides\\Saml2\\ServiceProvider, config/saml2.php, multi-tenant Eloquent Tenant model, Artisan commands, and built-in routes"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Native Laravel for Go 0.3 integration (`./laravelsaml2`): registers `Config` (with redacted `Secret` private key), `*saml2.Client`, `*Auth`, and `*Service` via `Package` (`framework.Package`). Applications bind their own HTTP routes and store `InResponseTo` and assertion replay state in their session or cache store rather than shipping Eloquent tenant migrations or global PHP superglobals (`$_POST`/`$_GET`/`$_SERVER`)."
+tests = [
+  "laravelsaml2/adapter_test.go::TestConfigLoadsLaravelAndBookStackEnvAndRedactsPrivateKey",
+  "laravelsaml2/adapter_test.go::TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture",
+  "laravelsaml2/adapter_test.go::TestEnvironmentFlagsCannotDisableFailClosedValidation",
+  "security_test.go::TestRedactionAndSanitization",
+]
