@@ -22,14 +22,56 @@ package saml2_test
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/bowerbird-si/laravel-go-saml2"
 )
 
-// The quick start: the README shows this example, and CI runs it.
 func Example() {
-	fmt.Println(saml2.Version != "")
-	// Output: true
+	sp := saml2.NewSPConfig(
+		"https://sp.example.com/saml2/metadata",
+		"https://sp.example.com/saml2/acs",
+	)
+	idpCert, err := saml2.ParseX509Certificate(exampleIDPCertBase64)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	idp := saml2.NewIDPConfig(
+		"https://idp.example.com/metadata",
+		"https://idp.example.com/sso",
+		[]*saml2.X509Certificate{idpCert},
+	)
+
+	client, err := saml2.NewClient(saml2.NewClientConfig(sp, idp))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	metadata, err := client.BuildSPMetadata()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	relayState, err := saml2.ValidateRelayState("/dashboard", []string{"https://sp.example.com"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	opts := saml2.DefaultAuthnRequestOptions()
+	opts.RelayState = relayState
+	opts.RequestID = "_req_example_1"
+	login, err := client.BuildAuthnRequest(opts)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	target, _, _ := strings.Cut(login.RedirectURL, "?")
+	fmt.Printf("metadata=%t id=%s target=%s\n", strings.Contains(metadata, "SPSSODescriptor"), login.ID, target)
+	// Output: metadata=true id=_req_example_1 target=https://idp.example.com/sso
 }
 ```
 
@@ -49,11 +91,21 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **Algorithm pinning and key bounds:** unconditionally rejects SHA-1 (`rsa-sha1`, `sha1`), symmetric `hmac-*`, unknown algorithms, XPath/XSLT/inclusive-C14N transforms, `<ds:Signature>` schema deviations (`<ds:Object>`, extra or reordered children), RSA keys outside 2048–8192 significant bits, ASN.1 DER ECDSA signatures, and `certFingerprint`-only validation; fails closed when both `WantAssertionsSigned` and `WantMessagesSigned` are disabled.
+- **XSW and XML parser hardening:** rejects DTD/entity declarations, non-XML-decl processing instructions, duplicate IDs across `ID`/`Id`/`id`/`xml:id`, empty prefix bindings (`xmlns:p=""`), nesting deeper than 64 levels, quadratic namespace fanout, XML comments inside identity-bearing text elements, and any `<saml:Assertion>` outside the single direct child of `<samlp:Response>`.
+- **Fail-closed `<saml:Conditions>`:** inspects every child and attribute of `<saml:Conditions>`, evaluates `AudienceRestriction`, `OneTimeUse`, and `ProxyRestriction` with strict XML 1.0 §2.3 whitespace rules, and rejects any unknown condition (including `<saml:Condition xsi:type=...>`) per SAML 2.0 Core §2.5.1.1.
+- **Unsolicited responses and `InResponseTo`:** unsolicited (IdP-initiated) responses are disabled by default; even when enabled, an assertion carrying `InResponseTo` is rejected while `RejectUnsolicitedResponsesWithInResponseTo` is `true` (default).
+- **Encrypted assertions:** XML Encryption decryption (`<saml:EncryptedAssertion>`, `<saml:EncryptedID>`) is not implemented in `v0.1.0` and fails closed with `ErrEncryptedAssertionUnsupported` / `ErrEncryptedNameIDUnsupported`.
+- **HTTPS endpoint validation:** SP and IdP endpoint URLs (including metadata `Location` / `ResponseLocation`) must be absolute `https://` URLs without userinfo, fragments, or backslashes (plain `http://` is accepted only for loopback hosts or with `AllowInsecureHTTPEndpoints` / `SAML2_ALLOW_INSECURE_HTTP=true`).
+- **Signed Single Logout binding:** a signed HTTP-Redirect `LogoutRequest` or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a matching `Destination` (SAML Bindings §3.4.5.2), with raw query and per-parameter size checks before decoding or signature verification.
+- **Safe `RelayState` validation:** `ValidateRelayState` and `laravelsaml2.IntendedURL` reject empty values, control characters, surrounding whitespace, backslashes, protocol-relative URLs (`//`), non-HTTP(S) schemes, userinfo, and origins outside an explicit allowlist, returning the normalized URL.
+- **Laravel for Go adapter:** `./laravelsaml2` integrates with `go.laravel.com v0.3.0` via `laravelsaml2.New()` (`laravel.Package`), registering `Config` (with redacted `Secret` private key), `*saml2.Client`, `*Auth`, and `*Service`. Applications bind their own HTTP routes and store `InResponseTo` and replay state in their session/cache store rather than shipping Eloquent tenant migrations or reading PHP superglobals.
 
 ## Installation and configuration
 
-See the [guide](https://github.com/bowerbird-si/laravel-go-saml2/blob/main/docs/index.md).
+See the [guide](docs/index.md), including [Getting started](docs/getting-started.md), the [Cookbook](docs/cookbook.md), [Security](docs/security.md), [Troubleshooting](docs/troubleshooting.md), and [Migrating from PHP](docs/migrating-from-php.md).
+
+Security design and threat analysis live in [design/threat-model.md](design/threat-model.md) and [SECURITY.md](SECURITY.md).
 
 ## Compatibility
 
@@ -64,7 +116,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-saml2/blob/main/docs/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-20 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+21 tests · 34 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
@@ -82,7 +134,7 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [scaler-tech/laravel-saml2](https://github.com/scaler-tech/laravel-saml2). Its licence notice is in [NOTICE](NOTICE).
+Based on [scaler-tech/laravel-saml2](https://github.com/scaler-tech/laravel-saml2) (MIT) and [onelogin/php-saml](https://github.com/SAML-Toolkits/php-saml) (MIT). Interop bridge built with [crewjam/saml](https://github.com/crewjam/saml) (BSD-2-Clause), [beevik/etree](https://github.com/beevik/etree) (BSD-2-Clause), and [russellhaering/goxmldsig](https://github.com/russellhaering/goxmldsig) (Apache-2.0). Upstream licence notices are in [NOTICE](NOTICE).
 
 ## Status and licence
 

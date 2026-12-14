@@ -1,0 +1,124 @@
+# The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
+# docs/index.md. Keep the claims in step with the README; every example here is checked against it.
+
+tagline = "Pure-Go SAML 2.0 Service Provider, Exclusive C14N, strict XML-DSig verification, and Laravel for Go adapter."
+lead = "Go port of scaler-tech/laravel-saml2 v2.7.2 and onelogin/php-saml v4.6.0 verified against 34 PHP 8.4 fixtures, an XSW 1-8 attack corpus, and 5 native Go fuzz targets. Built in pure Go with strict XML hardening, pinned RSA/ECDSA XML-DSig, hardened crewjam/saml interop, and a Laravel for Go v0.3.0 adapter."
+install = "go get github.com/bowerbird-si/laravel-go-saml2"
+
+[[feature]]
+title = "Strict XML-DSig and Exclusive C14N"
+text = "Single-pass RawToken() XML parsing, Exclusive Canonicalization (xml-exc-c14n#), and pinned RSA-SHA256/384/512 and ECDSA-P256/P384 verification with zero C dependencies."
+
+[[feature]]
+title = "XSW 1-8 and parser hardening"
+text = "Rejects DTDs/entities, processing instructions, duplicate IDs across ID/Id/id/xml:id, comment splitting, > 64 nesting depth, SHA-1, inclusive C14N, and any Assertion outside the single direct child of Response."
+
+[[feature]]
+title = "Replay-ready ACS and safe RelayState"
+text = "Verifies Issuer, Audience, Recipient, Conditions, SessionNotOnOrAfter, and InResponseTo, exposes ReplayCache and Assertion.ReplayCacheUntil, and blocks open redirects in ValidateRelayState."
+
+[[feature]]
+title = "Metadata, cert rollover, and SLO"
+text = "Imports IdP metadata XML with ParseIDPMetadata, supports multi-certificate IdP rollover (SAML2_IDP_CERTS), generates signed SP metadata XML, and verifies raw HTTP-Redirect Single Logout queries."
+
+[[feature]]
+title = "Laravel for Go v0.3.0 adapter"
+text = "Register laravelsaml2.New() in laravel.Options.Packages to load SAML2_* variables, validate fail-closed security policy at boot, and resolve Client, Auth, and Service from context."
+
+[[feature]]
+title = "Redacted secrets and crewjam/saml interop"
+text = "Redacts private keys, NameIDs, attributes, and RelayState across fmt, slog, and JSON, sanitizes errors against log injection, and ships Client.CrewjamServiceProvider() backed by StrictSignatureVerifier."
+
+[[example]]
+title = "Build SP metadata and start login"
+text = "Configure SP and IdP settings, generate SP metadata XML, validate RelayState, and build an HTTP-Redirect AuthnRequest URL."
+lang = "go"
+code = '''
+sp := saml2.NewSPConfig(
+	"https://sp.example.com/saml2/metadata",
+	"https://sp.example.com/saml2/acs",
+)
+idpCert, err := saml2.ParseX509Certificate(idpCertPEM)
+if err != nil {
+	return err
+}
+idp := saml2.NewIDPConfig(
+	"https://idp.example.com/metadata",
+	"https://idp.example.com/sso",
+	[]*saml2.X509Certificate{idpCert},
+)
+
+client, err := saml2.NewClient(saml2.NewClientConfig(sp, idp))
+if err != nil {
+	return err
+}
+metadataXML, err := client.BuildSPMetadata()
+if err != nil {
+	return err
+}
+
+relayState, err := saml2.ValidateRelayState("/dashboard", []string{"https://sp.example.com"})
+if err != nil {
+	return err
+}
+opts := saml2.DefaultAuthnRequestOptions()
+opts.RelayState = relayState
+login, err := client.BuildAuthnRequest(opts)
+// Store login.ID in the browser session, then redirect to login.RedirectURL.
+_ = metadataXML
+_ = login
+'''
+
+[[example]]
+title = "Verify ACS response and guard replay"
+text = "Consume the stored AuthnRequest ID, verify XML-DSig and claims, enforce atomic replay protection until ReplayCacheUntil, and validate RelayState."
+lang = "go"
+code = '''
+user, err := auth.ACS(samlResponseB64, storedRequestID)
+if err != nil {
+	return err
+}
+assertion := user.Assertion()
+
+// Atomic insert-if-absent kept at least until assertion.ReplayCacheUntil.
+if err := replayCache.Consume(assertion.AssertionID, time.Unix(assertion.ReplayCacheUntil, 0).UTC()); err != nil {
+	return err
+}
+
+details := service.ExtractUserDetails(assertion)
+redirectTo, err := laravelsaml2.IntendedURL(relayState, []string{"https://sp.example.com"})
+if err != nil {
+	return err
+}
+_, _ = details.ExternalID, redirectTo
+'''
+
+[[example]]
+title = "Import IdP metadata XML"
+text = "Parse an Identity Provider federation metadata XML document into IDPConfig with automatic HTTPS and KeyDescriptor use validation."
+lang = "go"
+code = '''
+meta, err := saml2.ParseIDPMetadata(idpMetadataXML)
+if err != nil {
+	return err
+}
+idp, err := saml2.IDPConfigFromMetadata(meta)
+if err != nil {
+	return err
+}
+_ = idp.Certificates
+'''
+
+[[example]]
+title = "Register laravelsaml2 in Laravel for Go"
+text = "Install laravelsaml2.New() in laravel.Options.Packages to read SAML2_* variables, validate fail-closed policy at boot, and inject Auth and Service."
+lang = "go"
+code = '''
+options := laravel.Options{
+	Packages: []laravel.Package{
+		laravelsaml2.New(),
+	},
+}
+// Pass options to laravel.New when starting the application.
+_ = options
+'''
