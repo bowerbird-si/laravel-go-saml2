@@ -11,24 +11,22 @@ func beginSSO(
 	auth *laravelsaml2.Auth,
 	requestedReturnPath string,
 	saveRequestID func(string),
-) (string, error) {
+) (saml2.AuthnRequestResult, error) {
 	safeRelay, err := saml2.ValidateRelayState(requestedReturnPath, []string{"https://sp.example.com"})
 	if err != nil {
-		return "", err
+		return saml2.AuthnRequestResult{}, err
 	}
 	opts := saml2.DefaultAuthnRequestOptions()
 	opts.RelayState = safeRelay
 
 	login, err := auth.Login(opts)
 	if err != nil {
-		return "", err
+		return saml2.AuthnRequestResult{}, err
 	}
 	saveRequestID(login.ID)
-	if login.Binding == saml2.BindingHTTPPost {
-		// Render an auto-submitting POST form to login.PostBinding.ActionURL with login.PostBinding.SAMLMessage.
-		return login.PostBinding.ActionURL, nil
-	}
-	return login.RedirectURL, nil
+	// When login.Binding == saml2.BindingHTTPPost, render an auto-submitting POST form using
+	// login.PostBinding (ActionURL, FieldName, SAMLMessage, RelayState); otherwise redirect to login.RedirectURL.
+	return login, nil
 }
 
 func completeACS(
@@ -169,10 +167,13 @@ func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string, replayCache s
 	if err != nil {
 		return "", err
 	}
-	// Atomically record req.ID until req.ReplayCacheUntil (or attach ReplayCache on ClientConfig)
-	// before destroying the local session for req.NameID / req.SessionIndexes.
-	if err := replayCache.Consume("slo:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
-		return "", err
+	// If ClientConfig.ReplayCache is already configured on auth.Client(), SLSRequest has already
+	// atomically consumed "LogoutRequest:" + req.ID. Only call replayCache.Consume here when using
+	// a stateless client (ClientConfig.ReplayCache == nil) to avoid double-consuming the same cache.
+	if auth.Client().Config().ReplayCache == nil && replayCache != nil {
+		if err := replayCache.Consume("LogoutRequest:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
+			return "", err
+		}
 	}
 	resp, err := auth.LogoutResponse(req.ID, req.RelayState, "")
 	if err != nil {

@@ -609,6 +609,22 @@ func TestProtocolConditionsAuthnStatementAndReplayCache(t *testing.T) {
 		t.Errorf("expected ErrStatusNotSuccess for nested error status, got %v", err)
 	}
 
+	// 10. Reversed/empty time interval (NotBefore >= NotOnOrAfter) rejected BEFORE skew,
+	//     and missing AuthnInstant or AuthnContext rejected.
+	reversedCond := buildUnsignedAssertion("_a_rev_cond", "alice@example.com", "_req_1", testSPEntityID, testSPACSURL, testNowUnix+100, testNowUnix+50, "", "")
+	if _, err := client.ProcessResponseXMLAt(signResp(reversedCond, "_req_1", testSPACSURL), "_req_1", testNowUnix); !errors.Is(err, saml2.ErrAssertionExpired) {
+		t.Errorf("expected ErrAssertionExpired for reversed Conditions interval, got %v", err)
+	}
+	noAuthnCtx := strings.Replace(
+		buildUnsignedAssertion("_a_no_ctx", "alice@example.com", "_req_1", testSPEntityID, testSPACSURL, testNowUnix-60, testNowUnix+300, "", ""),
+		`<saml:AuthnContext><saml:AuthnContextClassRef>`+saml2.ACPasswordProtected+`</saml:AuthnContextClassRef></saml:AuthnContext>`,
+		"",
+		1,
+	)
+	if _, err := client.ProcessResponseXMLAt(signResp(noAuthnCtx, "_req_1", testSPACSURL), "_req_1", testNowUnix); !errors.Is(err, saml2.ErrInvalidXML) {
+		t.Errorf("expected ErrInvalidXML when AuthnContext is missing, got %v", err)
+	}
+
 	// 9. Repeated Attribute/@Name rejected by default.
 	dupAttr := strings.Replace(
 		buildUnsignedAssertion("_a_dup_attr", "alice@example.com", "_req_1", testSPEntityID, testSPACSURL, testNowUnix-60, testNowUnix+300, "", ""),
@@ -882,6 +898,28 @@ func TestSLOBindingsZipBombAndRelayState(t *testing.T) {
 		t.Errorf("expected ParseIDPMetadata to allow http://localhost, got %v", err)
 	}
 
+	// Metadata rejects expired validUntil, foreign root containers, non-SAML-2.0 protocolSupportEnumeration,
+	// and BuildSPMetadata rejects invalid/credential-bearing ACS URLs directly.
+	expiredMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com" validUntil="2020-01-01T00:00:00Z"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="https://idp.example.com/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
+	if _, err := saml2.ParseIDPMetadata(expiredMeta); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ErrInvalidMetadata for expired metadata validUntil, got %v", err)
+	}
+	wrongProtoMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:1.1:protocol"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="https://idp.example.com/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
+	if _, err := saml2.ParseIDPMetadata(wrongProtoMeta); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ErrInvalidMetadata for non-SAML-2.0 protocolSupportEnumeration, got %v", err)
+	}
+	foreignRootMeta := `<?xml version="1.0"?><Evil xmlns:md="` + saml2.NSMD + `"><md:EntityDescriptor entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="https://idp.example.com/sso"/></md:IDPSSODescriptor></md:EntityDescriptor></Evil>`
+	if _, err := saml2.ParseIDPMetadata(foreignRootMeta); !errors.Is(err, saml2.ErrInvalidMetadata) {
+		t.Errorf("expected ErrInvalidMetadata for foreign root container, got %v", err)
+	}
+	badSPCfg := saml2.NewClientConfig(
+		saml2.NewSPConfig("https://sp.example.com/meta", "https://user:secret@sp.example.com/acs"),
+		saml2.NewIDPConfig(testIDPEntityID, testIDPSSOURL, []*saml2.X509Certificate{idpKP.cert}),
+	)
+	if _, err := saml2.BuildSPMetadata(badSPCfg); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected BuildSPMetadata to reject credential-bearing ACS URL, got %v", err)
+	}
+
 	// Metadata rejects script endpoints and invalid KeyDescriptor use without echoing URL credentials.
 	badMeta := `<?xml version="1.0"?><md:EntityDescriptor xmlns:md="` + saml2.NSMD + `" entityID="https://idp.example.com"><md:IDPSSODescriptor protocolSupportEnumeration="` + saml2.NSSAMLP + `"><md:SingleSignOnService Binding="` + saml2.BindingHTTPRedirect + `" Location="https://user:supersecret@idp.example.com/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
 	if _, err := saml2.ParseIDPMetadata(badMeta); err == nil || !errors.Is(err, saml2.ErrInvalidMetadata) || strings.Contains(err.Error(), "supersecret") {
@@ -1034,6 +1072,19 @@ func TestCrewjamServiceProviderHardening(t *testing.T) {
 		t.Errorf("CrewjamServiceProvider must reject replayed assertion when ClientConfig.ReplayCache is set")
 	}
 
+	// RequestedAuthnContextCustom maps cleanly onto CrewjamServiceProvider.
+	customCtxCfg := saml2.NewClientConfig(spCfg, idpCfg)
+	customCtxCfg.Security.RequestedAuthnContext = saml2.RequestedAuthnContext{
+		Mode:       saml2.RequestedAuthnContextCustom,
+		Comparison: "minimum",
+		Contexts:   []string{saml2.ACPasswordProtected},
+	}
+	customCtxClient, _ := saml2.NewClient(customCtxCfg)
+	customCJ, err := customCtxClient.CrewjamServiceProvider()
+	if err != nil || customCJ.RequestedAuthnContext == nil || customCJ.RequestedAuthnContext.Comparison != "minimum" || len(customCJ.RequestedAuthnContext.AuthnContextClassRefs) != 1 {
+		t.Errorf("CrewjamServiceProvider dropped RequestedAuthnContextCustom: %+v err=%v", customCJ.RequestedAuthnContext, err)
+	}
+
 	// Wrong InResponseTo rejected.
 	if _, err := cjSP.ParseXMLResponse(rawXML, []string{"_wrong_id"}, *acsURL); err == nil {
 		t.Errorf("CrewjamServiceProvider accepted wrong InResponseTo")
@@ -1107,7 +1158,7 @@ func TestRedactionAndSanitization(t *testing.T) {
 		}
 	}
 
-	// ClientConfig and *Client redact key material across fmt, slog, and JSON.
+	// ClientConfig, *Client, Client value, IDPConfig, SPConfig (with credentials), and XMLDocument redact across fmt/slog/JSON.
 	spCfg := saml2.NewSPConfig(testSPEntityID, testSPACSURL)
 	spCfg.PrivateKey = kp.key
 	clientCfg := saml2.NewClientConfig(spCfg, saml2.NewIDPConfig(testIDPEntityID, testIDPSSOURL, []*saml2.X509Certificate{kp.cert}))
@@ -1115,12 +1166,23 @@ func TestRedactionAndSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	credSP := saml2.NewSPConfig(testSPEntityID, "https://user:spcredsecret@sp.example.com/acs")
+	credIDP := saml2.NewIDPConfig(testIDPEntityID, "https://user:idpcredsecret@idp.example.com/sso", []*saml2.X509Certificate{kp.cert})
+	xmlDoc, err := saml2.ParseStrictXMLDefault(`<Root>top-secret-xml-body</Root>`)
+	if err != nil {
+		t.Fatalf("ParseStrictXMLDefault: %v", err)
+	}
 	for _, rendered := range []string{
 		clientCfg.String(), fmt.Sprintf("%#v", clientCfg), clientCfg.LogValue().String(), string(mustMarshalJSON(t, clientCfg)),
-		cl.String(), fmt.Sprintf("%#v", cl), cl.LogValue().String(), string(mustMarshalJSON(t, cl)),
+		cl.String(), fmt.Sprintf("%#v", *cl), fmt.Sprintf("%#v", cl), cl.LogValue().String(), string(mustMarshalJSON(t, *cl)), string(mustMarshalJSON(t, cl)),
+		credSP.String(), string(mustMarshalJSON(t, credSP)),
+		credIDP.String(), string(mustMarshalJSON(t, credIDP)),
+		xmlDoc.String(), fmt.Sprintf("%#v", *xmlDoc), string(mustMarshalJSON(t, *xmlDoc)),
 	} {
-		if strings.Contains(rendered, "BEGIN PRIVATE KEY") {
-			t.Errorf("ClientConfig/Client leaked key material into %q", rendered)
+		for _, forbidden := range []string{"BEGIN PRIVATE KEY", "spcredsecret", "idpcredsecret", "top-secret-xml-body"} {
+			if strings.Contains(rendered, forbidden) {
+				t.Errorf("redacted type leaked %q into %q", forbidden, rendered)
+			}
 		}
 	}
 

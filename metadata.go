@@ -42,6 +42,8 @@ type IDPMetadata struct {
 	NameIDFormats []string
 	// WantAuthnRequestsSigned reports whether WantAuthnRequestsSigned="true" or "1".
 	WantAuthnRequestsSigned bool
+	// ValidUntil is the earliest applicable validUntil timestamp across the metadata hierarchy, if any.
+	ValidUntil *time.Time
 }
 
 // IDPMetadataParseOptions controls IdP metadata selection when multiple entities, bindings,
@@ -60,6 +62,8 @@ type IDPMetadataParseOptions struct {
 	// AllowInsecureHTTPEndpoints permits plain http:// on non-loopback endpoint hosts (default false;
 	// loopback hosts are always allowed).
 	AllowInsecureHTTPEndpoints bool
+	// Now optionally overrides the UTC clock used when enforcing validUntil (defaults to time.Now().UTC()).
+	Now *time.Time
 }
 
 // DefaultIDPMetadataParseOptions returns default metadata parse options (HTTP-Redirect preference).
@@ -100,24 +104,22 @@ func ParseIDPMetadataWithOptions(rawXML string, opts IDPMetadataParseOptions) (*
 		return nil, err
 	}
 
-	var entityNode, idpDesc *XMLNode
-	doc.Root.WalkElements(func(n *XMLNode) bool {
-		if n.Namespace != NSMD || n.Local != "EntityDescriptor" {
-			return true
-		}
-		if opts.EntityID != "" && n.AttrValue("entityID") != opts.EntityID {
-			return true
-		}
-		if descs := n.DirectChildren(NSMD, "IDPSSODescriptor"); len(descs) > 0 {
-			entityNode = n
-			idpDesc = descs[0]
-			return false
-		}
-		return true
-	})
-
+	entityNode, idpDesc, validUntil, err := selectMetadataEntity(doc.Root, opts.EntityID, nil)
+	if err != nil {
+		return nil, err
+	}
 	if entityNode == nil || idpDesc == nil {
-		return nil, newError(ErrInvalidMetadata, "no matching <md:EntityDescriptor> with <md:IDPSSODescriptor> found")
+		return nil, newError(ErrInvalidMetadata, "no matching SAML 2.0 <md:EntityDescriptor> with <md:IDPSSODescriptor> found")
+	}
+
+	if validUntil != nil {
+		now := time.Now().UTC()
+		if opts.Now != nil {
+			now = opts.Now.UTC()
+		}
+		if !now.Before(*validUntil) {
+			return nil, newError(ErrInvalidMetadata, "IdP metadata validUntil has expired")
+		}
 	}
 
 	entityID := entityNode.AttrValue("entityID")
@@ -211,7 +213,82 @@ func ParseIDPMetadataWithOptions(rawXML string, opts IDPMetadataParseOptions) (*
 		NameIDFormat:            selectedNameID,
 		NameIDFormats:           nameIDFormats,
 		WantAuthnRequestsSigned: wantSigned,
+		ValidUntil:              validUntil,
 	}, nil
+}
+
+// selectMetadataEntity traverses only valid SAML 2.0 metadata containers (<md:EntitiesDescriptor>
+// and <md:EntityDescriptor>), requires protocolSupportEnumeration to include SAML 2.0 protocol,
+// and tracks the earliest applicable validUntil across enclosing containers and the selected role.
+func selectMetadataEntity(node *XMLNode, targetEntityID string, inheritedValidUntil *time.Time) (*XMLNode, *XMLNode, *time.Time, error) {
+	if node == nil || node.Namespace != NSMD {
+		return nil, nil, nil, newError(ErrInvalidMetadata, "metadata root must be <md:EntityDescriptor> or <md:EntitiesDescriptor>")
+	}
+	curValid, err := mergeMetadataValidUntil(inheritedValidUntil, node)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	switch node.Local {
+	case "EntityDescriptor":
+		if targetEntityID != "" && node.AttrValue("entityID") != targetEntityID {
+			return nil, nil, nil, nil
+		}
+		for _, desc := range node.DirectChildren(NSMD, "IDPSSODescriptor") {
+			if !supportsSAML2Protocol(desc.AttrValue("protocolSupportEnumeration")) {
+				continue
+			}
+			roleValid, err := mergeMetadataValidUntil(curValid, desc)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			return node, desc, roleValid, nil
+		}
+		return nil, nil, nil, nil
+
+	case "EntitiesDescriptor":
+		for _, child := range node.ElementChildren() {
+			if child.Namespace != NSMD || (child.Local != "EntityDescriptor" && child.Local != "EntitiesDescriptor") {
+				continue
+			}
+			e, d, v, err := selectMetadataEntity(child, targetEntityID, curValid)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if e != nil && d != nil {
+				return e, d, v, nil
+			}
+		}
+		return nil, nil, nil, nil
+
+	default:
+		return nil, nil, nil, newErrorf(ErrInvalidMetadata, "unexpected metadata root <%s>", node.Local)
+	}
+}
+
+func mergeMetadataValidUntil(current *time.Time, node *XMLNode) (*time.Time, error) {
+	raw, ok := node.Attr("validUntil")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return current, nil
+	}
+	t, err := ParseSAMLTimestampTime(raw)
+	if err != nil {
+		return nil, newError(ErrInvalidMetadata, "invalid metadata validUntil timestamp")
+	}
+	if current == nil || t.Before(*current) {
+		cp := t
+		return &cp, nil
+	}
+	return current, nil
+}
+
+func supportsSAML2Protocol(enumAttr string) bool {
+	for _, tok := range ParsePrefixList(enumAttr) {
+		if tok == NSSAMLP {
+			return true
+		}
+	}
+	return false
 }
 
 func parseMetadataEndpoints(idpDesc *XMLNode, localName string, allowInsecureHTTP bool) ([]MetadataEndpoint, error) {
@@ -277,6 +354,15 @@ func BuildSPMetadata(cfg ClientConfig) (string, error) {
 func BuildSPMetadataAt(cfg ClientConfig, validUntilUnix *int64, cacheDurationSecs *uint64, metadataID string) (string, error) {
 	if err := cfg.SP.Validate(); err != nil {
 		return "", err
+	}
+	insecure := cfg.Security.AllowInsecureHTTPEndpoints
+	if err := ValidateEndpointURL(cfg.SP.ACSURL, "sp.acs_url", insecure); err != nil {
+		return "", err
+	}
+	if cfg.SP.SLSURL != "" {
+		if err := ValidateEndpointURL(cfg.SP.SLSURL, "sp.sls_url", insecure); err != nil {
+			return "", err
+		}
 	}
 	if err := ensureXMLChars("metadata_id", metadataID); err != nil {
 		return "", err

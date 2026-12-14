@@ -26,23 +26,20 @@ func beginSSO(
 	auth *laravelsaml2.Auth,
 	requestedReturnPath string,
 	saveRequestID func(string),
-) (string, error) {
+) (saml2.AuthnRequestResult, error) {
 	safeRelay, err := saml2.ValidateRelayState(requestedReturnPath, []string{"https://sp.example.com"})
 	if err != nil {
-		return "", err
+		return saml2.AuthnRequestResult{}, err
 	}
 	opts := saml2.DefaultAuthnRequestOptions()
 	opts.RelayState = safeRelay
 
 	login, err := auth.Login(opts)
 	if err != nil {
-		return "", err
+		return saml2.AuthnRequestResult{}, err
 	}
 	saveRequestID(login.ID)
-	if login.Binding == saml2.BindingHTTPPost {
-		return login.PostBinding.ActionURL, nil
-	}
-	return login.RedirectURL, nil
+	return login, nil
 }
 
 func completeACSAt(
@@ -135,8 +132,10 @@ func handleIDPLogout(auth *laravelsaml2.Auth, rawHTTPQuery string, replayCache s
 	if err != nil {
 		return "", err
 	}
-	if err := replayCache.Consume("slo:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
-		return "", err
+	if auth.Client().Config().ReplayCache == nil && replayCache != nil {
+		if err := replayCache.Consume("LogoutRequest:"+req.ID, time.Unix(req.ReplayCacheUntil, 0).UTC()); err != nil {
+			return "", err
+		}
 	}
 	resp, err := auth.LogoutResponse(req.ID, req.RelayState, "")
 	if err != nil {
@@ -247,9 +246,9 @@ func TestCookbookRecipes(t *testing.T) {
 
 	// Recipe 1: Login + ACS + ReplayCache + RelayState.
 	var storedID string
-	redirectURL, err := beginSSO(auth, "/projects", func(id string) { storedID = id })
-	if err != nil || storedID == "" || !strings.HasPrefix(redirectURL, "https://idp.example.com/sso") {
-		t.Fatalf("beginSSO failed: url=%q id=%q err=%v", redirectURL, storedID, err)
+	loginRes, err := beginSSO(auth, "/projects", func(id string) { storedID = id })
+	if err != nil || storedID == "" || !strings.HasPrefix(loginRes.RedirectURL, "https://idp.example.com/sso") {
+		t.Fatalf("beginSSO failed: res=%v id=%q err=%v", loginRes, storedID, err)
 	}
 	replayCache := saml2.NewMemoryReplayCacheWithClock(func() time.Time {
 		return time.Unix(c.Expected.NowUnixSecs, 0).UTC()

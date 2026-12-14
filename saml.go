@@ -71,7 +71,7 @@ func (sp SPConfig) Validate() error {
 // String returns a redacted representation of sp.
 func (sp SPConfig) String() string {
 	return fmt.Sprintf("saml2.SPConfig{EntityID:%q, ACSURL:%q, HasCert:%t, HasPrivateKey:%t}",
-		sp.EntityID, sp.ACSURL, sp.Certificate != nil, sp.PrivateKey != nil)
+		sanitizeUntrusted(sp.EntityID), sanitizeUntrusted(sp.ACSURL), sp.Certificate != nil, sp.PrivateKey != nil)
 }
 
 // GoString returns a redacted Go-syntax representation of sp.
@@ -91,7 +91,7 @@ func (sp SPConfig) MarshalJSON() ([]byte, error) {
 		SLSURL        string `json:"sls_url,omitempty"`
 		HasCert       bool   `json:"has_cert"`
 		HasPrivateKey bool   `json:"has_private_key"`
-	}{sp.EntityID, sp.ACSURL, sp.SLSURL, sp.Certificate != nil, sp.PrivateKey != nil})
+	}{sanitizeUntrusted(sp.EntityID), sanitizeUntrusted(sp.ACSURL), sanitizeUntrusted(sp.SLSURL), sp.Certificate != nil, sp.PrivateKey != nil})
 }
 
 // IDPConfig holds Identity Provider identity, endpoints, and pinned X.509 verification certificates.
@@ -112,6 +112,38 @@ type IDPConfig struct {
 	SLOBinding string
 	// Certificates holds trusted IdP signing X.509 certificates (rollover supported; non-empty).
 	Certificates []*X509Certificate
+	// MetadataValidUntil optionally records the earliest validUntil timestamp from imported IdP metadata.
+	MetadataValidUntil *time.Time
+}
+
+// String returns a redacted representation of idp.
+func (idp IDPConfig) String() string {
+	return fmt.Sprintf("saml2.IDPConfig{EntityID:%q, SSOURL:%q, SLOURL:%q, CertsCount:%d}",
+		sanitizeUntrusted(idp.EntityID), sanitizeUntrusted(idp.SSOURL), sanitizeUntrusted(idp.SLOURL), len(idp.Certificates))
+}
+
+// GoString returns a redacted Go-syntax representation of idp.
+func (idp IDPConfig) GoString() string { return idp.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (idp IDPConfig) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, idp.String()) }
+
+// LogValue returns a redacted slog value.
+func (idp IDPConfig) LogValue() slog.Value { return slog.StringValue(idp.String()) }
+
+// MarshalJSON encodes only non-sensitive IdP configuration metadata.
+func (idp IDPConfig) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		EntityID       string `json:"entity_id"`
+		SSOURL         string `json:"sso_url"`
+		SLOURL         string `json:"slo_url,omitempty"`
+		SLOResponseURL string `json:"slo_response_url,omitempty"`
+		CertsCount     int    `json:"certs_count"`
+	}{
+		sanitizeUntrusted(idp.EntityID), sanitizeUntrusted(idp.SSOURL),
+		sanitizeUntrusted(idp.SLOURL), sanitizeUntrusted(idp.SLOResponseURL),
+		len(idp.Certificates),
+	})
 }
 
 // NewIDPConfig creates an IDPConfig with required entityID, ssoURL, and pinned certificates.
@@ -147,6 +179,10 @@ func IDPConfigFromMetadata(meta *IDPMetadata) (IDPConfig, error) {
 		cfg.SLOURL = meta.SLOService.Location
 		cfg.SLOResponseURL = meta.SLOService.ResponseLocation
 		cfg.SLOBinding = meta.SLOService.Binding
+	}
+	if meta.ValidUntil != nil {
+		vu := meta.ValidUntil.UTC()
+		cfg.MetadataValidUntil = &vu
 	}
 	return cfg, nil
 }
@@ -470,8 +506,8 @@ func (c ClientConfig) Clone() ClientConfig { return c.clone() }
 
 // String returns a redacted representation of c.
 func (c ClientConfig) String() string {
-	return fmt.Sprintf("saml2.ClientConfig{SP:%s, IDPEntityID:%q, IDPSSOURL:%q, IDPCertsCount:%d, WantAssertionsSigned:%t, WantMessagesSigned:%t, HasReplayCache:%t}",
-		c.SP.String(), c.IDP.EntityID, c.IDP.SSOURL, len(c.IDP.Certificates),
+	return fmt.Sprintf("saml2.ClientConfig{SP:%s, IDP:%s, WantAssertionsSigned:%t, WantMessagesSigned:%t, HasReplayCache:%t}",
+		c.SP.String(), c.IDP.String(),
 		c.Security.WantAssertionsSigned, c.Security.WantMessagesSigned, c.ReplayCache != nil)
 }
 
@@ -487,15 +523,13 @@ func (c ClientConfig) LogValue() slog.Value { return slog.StringValue(c.String()
 // MarshalJSON encodes only non-sensitive configuration metadata.
 func (c ClientConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		SP                   SPConfig `json:"sp"`
-		IDPEntityID          string   `json:"idp_entity_id"`
-		IDPSSOURL            string   `json:"idp_sso_url"`
-		IDPCertsCount        int      `json:"idp_certs_count"`
-		WantAssertionsSigned bool     `json:"want_assertions_signed"`
-		WantMessagesSigned   bool     `json:"want_messages_signed"`
-		HasReplayCache       bool     `json:"has_replay_cache"`
+		SP                   SPConfig  `json:"sp"`
+		IDP                  IDPConfig `json:"idp"`
+		WantAssertionsSigned bool      `json:"want_assertions_signed"`
+		WantMessagesSigned   bool      `json:"want_messages_signed"`
+		HasReplayCache       bool      `json:"has_replay_cache"`
 	}{
-		c.SP, c.IDP.EntityID, c.IDP.SSOURL, len(c.IDP.Certificates),
+		c.SP, c.IDP,
 		c.Security.WantAssertionsSigned, c.Security.WantMessagesSigned, c.ReplayCache != nil,
 	})
 }
@@ -518,6 +552,10 @@ func (c ClientConfig) clone() ClientConfig {
 		out.IDP.SLOBinding = BindingHTTPRedirect
 	}
 	out.IDP.Certificates = slices.Clone(c.IDP.Certificates)
+	if c.IDP.MetadataValidUntil != nil {
+		vu := c.IDP.MetadataValidUntil.UTC()
+		out.IDP.MetadataValidUntil = &vu
+	}
 	out.Security.AllowedSignatureAlgorithms = slices.Clone(c.Security.AllowedSignatureAlgorithms)
 	out.Security.RequestedAuthnContext.Contexts = slices.Clone(c.Security.RequestedAuthnContext.Contexts)
 	if out.Security.SignatureAlgorithm == "" {
@@ -901,27 +939,21 @@ type Client struct {
 }
 
 // String returns a redacted representation of c.
-func (c *Client) String() string {
-	if c == nil {
-		return "saml2.Client{<nil>}"
-	}
+func (c Client) String() string {
 	return fmt.Sprintf("saml2.Client{Config:%s}", c.config.String())
 }
 
 // GoString returns a redacted Go-syntax representation of c.
-func (c *Client) GoString() string { return c.String() }
+func (c Client) GoString() string { return c.String() }
 
 // Format writes the redacted representation for every fmt verb.
-func (c *Client) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, c.String()) }
+func (c Client) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, c.String()) }
 
 // LogValue returns a redacted slog value.
-func (c *Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
+func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // MarshalJSON encodes only redacted client configuration metadata.
-func (c *Client) MarshalJSON() ([]byte, error) {
-	if c == nil {
-		return []byte("null"), nil
-	}
+func (c Client) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Config ClientConfig `json:"config"`
 	}{c.config})
@@ -1154,6 +1186,13 @@ func (c *Client) ProcessResponseXMLAt(rawXML, expectedInResponseTo string, nowUn
 	if responseID == "" {
 		return nil, newError(ErrInvalidXML, "SAML Response is missing non-empty ID")
 	}
+	respIssueRaw, hasRespIssue := response.Attr("IssueInstant")
+	if !hasRespIssue || strings.TrimSpace(respIssueRaw) == "" {
+		return nil, newError(ErrInvalidXML, "SAML Response is missing IssueInstant")
+	}
+	if _, err := ParseSAMLTimestampTime(respIssueRaw); err != nil {
+		return nil, err
+	}
 
 	// 2. Reject any <saml:EncryptedAssertion> anywhere in the document (fail closed).
 	hasEncrypted := false
@@ -1274,6 +1313,13 @@ func (c *Client) ProcessResponseXMLAt(rawXML, expectedInResponseTo string, nowUn
 	if assertionID == "" {
 		return nil, newError(ErrInvalidXML, "SAML Assertion is missing non-empty ID")
 	}
+	assertIssueRaw, hasAssertIssue := assertion.Attr("IssueInstant")
+	if !hasAssertIssue || strings.TrimSpace(assertIssueRaw) == "" {
+		return nil, newError(ErrInvalidXML, "SAML Assertion is missing IssueInstant")
+	}
+	if _, err := ParseSAMLTimestampTime(assertIssueRaw); err != nil {
+		return nil, err
+	}
 
 	assertionIssuers := assertion.DirectChildren(NSSAML, "Issuer")
 	if len(assertionIssuers) != 1 {
@@ -1336,6 +1382,16 @@ func (c *Client) ProcessResponseXMLAt(rawXML, expectedInResponseTo string, nowUn
 		return nil, newErrorf(ErrInvalidAuthnStatementCount, "found %d", len(authnStmts))
 	}
 	stmt := authnStmts[0]
+	authnInstantRaw, hasAuthnInstant := stmt.Attr("AuthnInstant")
+	if !hasAuthnInstant || strings.TrimSpace(authnInstantRaw) == "" {
+		return nil, newError(ErrInvalidXML, "<saml:AuthnStatement> is missing required AuthnInstant")
+	}
+	if _, err := ParseSAMLTimestampTime(authnInstantRaw); err != nil {
+		return nil, err
+	}
+	if len(stmt.DirectChildren(NSSAML, "AuthnContext")) != 1 {
+		return nil, newError(ErrInvalidXML, "<saml:AuthnStatement> must contain exactly one <saml:AuthnContext>")
+	}
 	sessionIndex := stmt.AttrValue("SessionIndex")
 	var sessionNotOnOrAfter *int64
 	if snoaRaw, ok := stmt.Attr("SessionNotOnOrAfter"); ok {
@@ -1751,7 +1807,7 @@ func (c *Client) ProcessLogoutRequestRedirectAt(rawQuery string, nowUnixSecs int
 	}
 
 	if c.config.ReplayCache != nil {
-		if err := c.config.ReplayCache.Consume("slo:"+id, time.Unix(replayUntil, 0).UTC()); err != nil {
+		if err := c.config.ReplayCache.Consume("LogoutRequest:"+id, time.Unix(replayUntil, 0).UTC()); err != nil {
 			return nil, err
 		}
 	}
@@ -2023,12 +2079,32 @@ func validateSubjectConfirmation(subject *XMLNode, expectedACSURL, expectedInRes
 			}
 			continue
 		}
-		noa, err := ParseSAMLTimestamp(noaRaw)
+		noaTime, err := ParseSAMLTimestampTime(noaRaw)
 		if err != nil {
 			if !selected {
 				return subjectConfirmationMatch{}, err
 			}
 			continue
+		}
+		noa := noaTime.Unix()
+
+		var nbTime time.Time
+		hasNB := false
+		if nbRaw, ok := data.Attr("NotBefore"); ok {
+			nbTime, err = ParseSAMLTimestampTime(nbRaw)
+			if err != nil {
+				if !selected {
+					return subjectConfirmationMatch{}, err
+				}
+				continue
+			}
+			hasNB = true
+			if !nbTime.Before(noaTime) {
+				if !selected {
+					lastErr = newError(ErrAssertionExpired, "")
+				}
+				continue
+			}
 		}
 
 		// Track the latest parseable NotOnOrAfter across every bearer confirmation for our ACS,
@@ -2042,20 +2118,16 @@ func validateSubjectConfirmation(subject *XMLNode, expectedACSURL, expectedInRes
 			continue
 		}
 
-		if nowUnixSecs >= saturatingAddInt64(noa, skew) {
+		nowTime := time.Unix(nowUnixSecs, 0).UTC()
+		skewDur := time.Duration(skew) * time.Second
+		if !nowTime.Before(noaTime.Add(skewDur)) {
 			lastErr = newError(ErrAssertionExpired, "")
 			continue
 		}
 
-		if nbRaw, hasNB := data.Attr("NotBefore"); hasNB {
-			nb, err := ParseSAMLTimestamp(nbRaw)
-			if err != nil {
-				return subjectConfirmationMatch{}, err
-			}
-			if nb > saturatingAddInt64(nowUnixSecs, skew) {
-				lastErr = newError(ErrAssertionNotYetValid, "")
-				continue
-			}
+		if hasNB && nbTime.After(nowTime.Add(skewDur)) {
+			lastErr = newError(ErrAssertionNotYetValid, "")
+			continue
 		}
 
 		scIRT, hasSCIRT := data.Attr("InResponseTo")
@@ -2102,26 +2174,43 @@ func validateConditions(assertion *XMLNode, spEntityID string, nowUnixSecs, skew
 		}
 	}
 
+	nowTime := time.Unix(nowUnixSecs, 0).UTC()
+	skewDur := time.Duration(skew) * time.Second
+
+	var nbTime time.Time
+	hasNB := false
 	if nbRaw, ok := conditions.Attr("NotBefore"); ok {
-		nb, err := ParseSAMLTimestamp(nbRaw)
+		var err error
+		nbTime, err = ParseSAMLTimestampTime(nbRaw)
 		if err != nil {
 			return nil, err
 		}
-		if nb > saturatingAddInt64(nowUnixSecs, skew) {
-			return nil, newError(ErrAssertionNotYetValid, "")
-		}
+		hasNB = true
 	}
 
 	var condNOA *int64
+	var noaTime time.Time
+	hasNOA := false
 	if noaRaw, ok := conditions.Attr("NotOnOrAfter"); ok {
-		noa, err := ParseSAMLTimestamp(noaRaw)
+		var err error
+		noaTime, err = ParseSAMLTimestampTime(noaRaw)
 		if err != nil {
 			return nil, err
 		}
-		if nowUnixSecs >= saturatingAddInt64(noa, skew) {
-			return nil, newError(ErrAssertionExpired, "")
-		}
-		condNOA = &noa
+		hasNOA = true
+		noaSecs := noaTime.Unix()
+		condNOA = &noaSecs
+	}
+
+	// SAML 2.0 Core §2.5.1.2: if NotBefore >= NotOnOrAfter, the validity interval is empty/invalid.
+	if hasNB && hasNOA && !nbTime.Before(noaTime) {
+		return nil, newError(ErrAssertionExpired, "")
+	}
+	if hasNB && nbTime.After(nowTime.Add(skewDur)) {
+		return nil, newError(ErrAssertionNotYetValid, "")
+	}
+	if hasNOA && !nowTime.Before(noaTime.Add(skewDur)) {
+		return nil, newError(ErrAssertionExpired, "")
 	}
 
 	// SAML 2.0 Core §2.5.1.1: inspect every child; unknown/malformed conditions reject the assertion.

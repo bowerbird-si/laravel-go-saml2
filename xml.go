@@ -2,9 +2,11 @@ package saml2
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"unicode/utf8"
 )
@@ -181,6 +183,7 @@ func (n *XMLNode) WalkElements(fn func(*XMLNode) bool) {
 }
 
 // XMLDocument is an immutable strictly parsed XML document.
+// Formatting, logging, and JSON marshaling redact RawInput.
 type XMLDocument struct {
 	// Root is the single root XML element.
 	Root *XMLNode
@@ -188,6 +191,37 @@ type XMLDocument struct {
 	RawInput string
 	// NodeCount is the total number of parsed nodes.
 	NodeCount int
+}
+
+// String returns a redacted representation of d (omitting RawInput).
+func (d XMLDocument) String() string {
+	rootName := ""
+	if d.Root != nil {
+		rootName = d.Root.QName()
+	}
+	return fmt.Sprintf("saml2.XMLDocument{Root:%q, RawLen:%d, NodeCount:%d}", rootName, len(d.RawInput), d.NodeCount)
+}
+
+// GoString returns a redacted Go-syntax representation of d.
+func (d XMLDocument) GoString() string { return d.String() }
+
+// Format writes the redacted representation for every fmt verb.
+func (d XMLDocument) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, d.String()) }
+
+// LogValue returns a redacted slog value.
+func (d XMLDocument) LogValue() slog.Value { return slog.StringValue(d.String()) }
+
+// MarshalJSON encodes only root name and counts, never RawInput.
+func (d XMLDocument) MarshalJSON() ([]byte, error) {
+	rootName := ""
+	if d.Root != nil {
+		rootName = d.Root.QName()
+	}
+	return json.Marshal(struct {
+		Root      string `json:"root,omitempty"`
+		RawLen    int    `json:"raw_len"`
+		NodeCount int    `json:"node_count"`
+	}{rootName, len(d.RawInput), d.NodeCount})
 }
 
 // ParseStrictXMLDefault parses xml with strict security controls using DefaultMaxPayloadBytes.
@@ -244,10 +278,21 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 		stack       []parseFrame
 		root        *XMLNode
 		seenIDs     = make(map[string]struct{})
+		uriToID     = map[string]int{"": 0, NSXML: 1}
+		nextURIID   = 2
 		seenXMLDecl = false
 		seenBefore  = false
 		nextID      = 1
 	)
+	internURI := func(uri string) int {
+		if id, ok := uriToID[uri]; ok {
+			return id
+		}
+		id := nextURIID
+		nextURIID++
+		uriToID[uri] = id
+		return id
+	}
 
 	addNode := func() (int, error) {
 		if doc.NodeCount >= DefaultMaxXMLNodes {
@@ -407,7 +452,7 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 
 			// Second pass over attributes: resolve non-namespace attributes, check expanded duplicates and ID uniqueness.
 			type expandedAttrKey struct {
-				ns    string
+				nsID  int
 				local string
 			}
 			seenExpanded := make(map[expandedAttrKey]struct{}, len(t.Attr))
@@ -424,7 +469,7 @@ func ParseStrictXML(raw string, maxBytes int) (*XMLDocument, error) {
 					}
 					attrNS = uri
 				}
-				ek := expandedAttrKey{ns: attrNS, local: a.Name.Local}
+				ek := expandedAttrKey{nsID: internURI(attrNS), local: a.Name.Local}
 				if _, dup := seenExpanded[ek]; dup {
 					return nil, newErrorf(ErrInvalidXML, "duplicate expanded attribute {%s}%s", attrNS, a.Name.Local)
 				}

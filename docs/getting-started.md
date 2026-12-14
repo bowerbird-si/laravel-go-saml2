@@ -88,7 +88,7 @@ When SP and IdP fields are populated, `Package.Register` validates `Config.ToCli
 ## Login and ACS flow
 
 1. Generate an `AuthnRequest` with `auth.Login(saml2.DefaultAuthnRequestOptions())`.
-2. Persist `login.ID` in the user's server-side session before redirecting the browser to `login.RedirectURL`.
+2. Persist `login.ID` in the user's server-side session, then redirect the browser to `login.RedirectURL` (or submit `login.PostBinding` via an HTML POST form when `login.Binding == saml2.BindingHTTPPost`).
 3. In your `POST /saml2/acs` handler, retrieve and delete the stored request ID, then call `auth.ACS(samlResponseB64, storedRequestID)`.
 4. Record `user.Assertion().AssertionID` in a shared atomic replay cache kept at least until `time.Unix(user.Assertion().ReplayCacheUntil, 0).UTC()` (or attach a `saml2.ReplayCache` to `ClientConfig.ReplayCache`), and reject the login if it already exists.
 5. Validate `RelayState` with `laravelsaml2.IntendedURL(relayState, []string{"https://sp.example.com"})` before redirecting.
@@ -116,7 +116,7 @@ func loadIDP(xml string) (saml2.IDPConfig, error) {
 ## Single Logout (SLO)
 
 - **SP-initiated logout:** call `auth.Logout(saml2.LogoutRequestOptions{NameID: nameID, SessionIndex: sessionIndex})`, store `result.ID`, and redirect to `result.RedirectURL`. Verify the returning IdP raw query string with `auth.SLSResponse(r.URL.RawQuery, storedLogoutID)`.
-- **IdP-initiated logout:** pass `r.URL.RawQuery` unmodified to `auth.SLSRequest(r.URL.RawQuery)`, terminate the local session, and redirect to `auth.LogoutResponse(req.ID, req.RelayState, "")`'s `RedirectURL`.
+- **IdP-initiated logout:** pass `r.URL.RawQuery` unmodified to `auth.SLSRequest(r.URL.RawQuery)`. When `ClientConfig.ReplayCache` is configured, `SLSRequest` atomically records `"LogoutRequest:" + req.ID` until `req.ReplayCacheUntil`; otherwise record it in your shared atomic replay store before terminating the local session, then redirect to `auth.LogoutResponse(req.ID, req.RelayState, "")`'s `RedirectURL`.
 
 ## Next steps
 

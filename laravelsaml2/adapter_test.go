@@ -210,6 +210,20 @@ func TestServiceProviderRegistersAuthClientAndServiceOnPHPFixture(t *testing.T) 
 		t.Errorf("UserDetails leaked PII in JSON: %s", string(jb))
 	}
 
+	// Verify dereferenced Service and Auth values redact SPPrivateKey across fmt, slog, and JSON.
+	secretCfg := laravelsaml2.DefaultConfig()
+	secretCfg.SPPrivateKey = saml2.NewSecret("raw-service-value-private-key-material")
+	secretSvcVal := *laravelsaml2.NewService(secretCfg)
+	secretSvcJSON, _ := json.Marshal(secretSvcVal)
+	for _, rendered := range []string{
+		secretSvcVal.String(), fmt.Sprintf("%v", secretSvcVal), fmt.Sprintf("%+v", secretSvcVal),
+		fmt.Sprintf("%#v", secretSvcVal), secretSvcVal.LogValue().String(), string(secretSvcJSON),
+	} {
+		if strings.Contains(rendered, "raw-service-value-private-key-material") {
+			t.Errorf("dereferenced Service leaked SPPrivateKey into %q", rendered)
+		}
+	}
+
 	// Verify ConfigFrom and Service.Config deep-copy ClientConfigOverride slices/pointers.
 	cert, _ := saml2.ParseX509Certificate(c.Expected.IDPCertPEM)
 	overrideCfg := saml2.NewClientConfig(
@@ -306,5 +320,12 @@ func TestPartialAndBookStackAutoloadConfigFailClosed(t *testing.T) {
 		"SAML2_AUTOLOAD_METADATA": "true",
 	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
 		t.Errorf("expected ErrConfiguration for SAML2_AUTOLOAD_METADATA=true, got %v", err)
+	}
+
+	// Explicit signing flag alone (e.g. SAML2_SIGN_METADATA=true) must fail closed rather than silently staying unconfigured.
+	if _, err := bootApp(t, map[string]string{
+		"SAML2_SIGN_METADATA": "true",
+	}, laravelsaml2.New()); !errors.Is(err, saml2.ErrConfiguration) {
+		t.Errorf("expected ErrConfiguration for standalone SAML2_SIGN_METADATA=true, got %v", err)
 	}
 }

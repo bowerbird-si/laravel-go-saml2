@@ -217,8 +217,8 @@ func (c Config) ToClientConfig() (saml2.ClientConfig, error) {
 	return cfg, nil
 }
 
-// HasPartialConfig reports whether some SP/IdP SAML2_* fields are populated without a complete
-// configuration (used by Package.Register to fail closed on partial migrations).
+// HasPartialConfig reports whether some SP/IdP or SAML2 security/signing fields are populated
+// without a complete configuration (used by Package.Register to fail closed on partial migrations).
 func (c Config) HasPartialConfig() bool {
 	if c.IsConfigured() {
 		return false
@@ -232,7 +232,18 @@ func (c Config) HasPartialConfig() bool {
 		strings.TrimSpace(c.IDPSSOURL) != "" ||
 		strings.TrimSpace(c.IDPSLOURL) != "" ||
 		strings.TrimSpace(c.IDPSLOResponseURL) != "" ||
-		len(c.IDPX509Certs) > 0
+		len(c.IDPX509Certs) > 0 ||
+		c.WantMessagesSigned ||
+		c.AuthnRequestsSigned ||
+		c.LogoutRequestsSigned ||
+		c.LogoutResponsesSigned ||
+		c.SignMetadata ||
+		c.AllowUnsolicitedResponses ||
+		c.AllowInsecureHTTP ||
+		!c.WantAssertionsSigned ||
+		!c.WantLogoutRequestsSigned ||
+		!c.WantLogoutResponsesSigned ||
+		c.ClockSkew != saml2.DefaultClockSkew
 }
 
 func (c Config) clone() Config {

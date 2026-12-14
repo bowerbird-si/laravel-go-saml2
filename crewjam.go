@@ -92,7 +92,8 @@ func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext,
 		return nil, err
 	}
 
-	if _, err := VerifyEnvelopedSignature(doc.Root, v.idpCerts, v.allowedAlgorithms); err != nil {
+	_, canonicalSigned, err := verifyEnvelopedSignatureWithCanonical(doc.Root, v.idpCerts, v.allowedAlgorithms)
+	if err != nil {
 		return nil, err
 	}
 
@@ -103,16 +104,6 @@ func (v *StrictSignatureVerifier) VerifySignedElement(_ *dsig.ValidationContext,
 		if err := v.verifyResponseAssertions(doc.Root); err != nil {
 			return nil, err
 		}
-	}
-
-	// Find the verified direct-child <ds:Signature> so we can return the signed element without it.
-	sigNodes := doc.Root.DirectChildren(NSDS, "Signature")
-	if len(sigNodes) != 1 {
-		return nil, newError(ErrSignatureStructure, "expected exactly one direct <ds:Signature>")
-	}
-	canonicalSigned, err := CanonicalizeNode(doc.Root, C14NModeExclusive, nil, []int{sigNodes[0].ID})
-	if err != nil {
-		return nil, err
 	}
 
 	outDoc := etree.NewDocument()
@@ -201,15 +192,15 @@ func serializeEtreeWithInheritedNS(el *etree.Element) (string, error) {
 
 type crewjamReplayCacheAdapter struct {
 	cache ReplayCache
-	skew  time.Duration
 }
 
 func (a *crewjamReplayCacheAdapter) Consume(id string, notOnOrAfter time.Time) error {
 	if a == nil || a.cache == nil {
 		return nil
 	}
-	until := notOnOrAfter.UTC().Add(a.skew)
-	if err := a.cache.Consume(id, until); err != nil {
+	// crewjam/saml already incorporates MaxClockSkew into notOnOrAfter and uses the
+	// "LogoutRequest:<id>" prefix for SLO requests (matching native Client).
+	if err := a.cache.Consume(id, notOnOrAfter.UTC()); err != nil {
 		if errors.Is(err, ErrAssertionReplayed) {
 			return crewjam.ErrAssertionReplayed
 		}
@@ -223,15 +214,19 @@ func (a *crewjamReplayCacheAdapter) Consume(id string, notOnOrAfter time.Time) e
 // RejectSHA1Signatures=true, RejectUnknownConditions=true, RejectExpiredIDPMetadata=true,
 // pinned IdP certificates, and c's ReplayCache (when configured).
 //
-// Policy preservation:
+// Policy preservation and limitations:
 //   - Returns ErrConfiguration if WantMessagesSigned is true, because crewjam/saml accepts
 //     assertion-only signatures when the outer Response is unsigned and cannot enforce
 //     Response-level signature requirements; use Client.ProcessResponse directly for that policy.
 //   - When WantAssertionsSigned is true (the default), StrictSignatureVerifier enforces that
 //     even a signed Response must contain a signed single direct-child Assertion.
-//   - Note that crewjam/saml evaluates clock skew with its package-level saml.MaxClockSkew
-//     variable (default 180s) rather than per-client ClockSkew; use Client.ProcessResponse* for
-//     per-client clock skew and full SecurityConfig enforcement.
+//   - Callers using crewjam/saml's HTTP ParseResponse entry point MUST enforce an HTTP request
+//     body cap (e.g. http.MaxBytesReader) before parsing and reject HTTP-POST-SimpleSign
+//     requests (form field "Signature" != "") if strict WantAssertionsSigned and pre-parse
+//     size limits are required; use Client.ProcessResponse directly for full SecurityConfig
+//     enforcement across every binding.
+//   - crewjam/saml evaluates clock skew with its package-level saml.MaxClockSkew variable
+//     (default 180s) rather than per-client ClockSkew.
 func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 	if c == nil {
 		return nil, newError(ErrConfiguration, "client is nil")
@@ -307,6 +302,9 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		EntityID:          c.config.IDP.EntityID,
 		IDPSSODescriptors: []crewjam.IDPSSODescriptor{idpDesc},
 	}
+	if c.config.IDP.MetadataValidUntil != nil {
+		idpMeta.ValidUntil = c.config.IDP.MetadataValidUntil.UTC()
+	}
 
 	var spCert *x509.Certificate
 	if c.config.SP.Certificate != nil {
@@ -339,10 +337,7 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 		sp.LogoutBindings = []string{c.config.SP.SLSBinding}
 	}
 	if c.config.ReplayCache != nil {
-		sp.ReplayCache = &crewjamReplayCacheAdapter{
-			cache: c.config.ReplayCache,
-			skew:  c.config.Security.ClockSkew,
-		}
+		sp.ReplayCache = &crewjamReplayCacheAdapter{cache: c.config.ReplayCache}
 	}
 	if c.config.Security.AuthnRequestsSigned {
 		sp.SignatureMethod = c.config.Security.SignatureAlgorithm.URI()
@@ -357,6 +352,13 @@ func (c *Client) CrewjamServiceProvider() (*crewjam.ServiceProvider, error) {
 			AuthnContextClassRefs: []string{ACPasswordProtected},
 		}
 	case RequestedAuthnContextExact:
+		if len(c.config.Security.RequestedAuthnContext.Contexts) > 0 {
+			sp.RequestedAuthnContext = &crewjam.RequestedAuthnContext{
+				Comparison:            "exact",
+				AuthnContextClassRefs: slices.Clone(c.config.Security.RequestedAuthnContext.Contexts),
+			}
+		}
+	case RequestedAuthnContextCustom:
 		if len(c.config.Security.RequestedAuthnContext.Contexts) > 0 {
 			comp := c.config.Security.RequestedAuthnContext.Comparison
 			if comp == "" {

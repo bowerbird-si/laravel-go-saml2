@@ -158,19 +158,29 @@ func FormatSAMLTimestamp(unixSecs int64) string {
 //
 // PHP equivalent: OneLogin\Saml2\Utils::parseSAML2Time().
 func ParseSAMLTimestamp(raw string) (int64, error) {
+	t, err := ParseSAMLTimestampTime(raw)
+	if err != nil {
+		return 0, err
+	}
+	return t.Unix(), nil
+}
+
+// ParseSAMLTimestampTime parses a SAML 2.0 ISO-8601 UTC timestamp preserving fractional-second
+// precision. Non-UTC timezone offsets are rejected.
+func ParseSAMLTimestampTime(raw string) (time.Time, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return 0, newError(ErrInvalidTimestamp, "empty timestamp")
+		return time.Time{}, newError(ErrInvalidTimestamp, "empty timestamp")
 	}
 	t, err := time.Parse(time.RFC3339Nano, trimmed)
 	if err != nil {
-		return 0, newErrorf(ErrInvalidTimestamp, "%q", trimmed)
+		return time.Time{}, newErrorf(ErrInvalidTimestamp, "%q", trimmed)
 	}
 	_, offset := t.Zone()
 	if offset != 0 {
-		return 0, newErrorf(ErrInvalidTimestamp, "SAML timestamp %q must be in UTC (Z or +00:00)", trimmed)
+		return time.Time{}, newErrorf(ErrInvalidTimestamp, "SAML timestamp %q must be in UTC (Z or +00:00)", trimmed)
 	}
-	return t.Unix(), nil
+	return t.UTC(), nil
 }
 
 // EncodeRedirectPayload encodes XML for SAML 2.0 HTTP-Redirect binding: raw DEFLATE (RFC 1951)

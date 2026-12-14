@@ -176,25 +176,25 @@ type Auth struct {
 }
 
 // String returns a redacted representation of a.
-func (a *Auth) String() string {
-	if a == nil {
+func (a Auth) String() string {
+	if a.client == nil {
 		return "laravelsaml2.Auth{<nil>}"
 	}
 	return fmt.Sprintf("laravelsaml2.Auth{Client:%s}", a.client.String())
 }
 
 // GoString returns a redacted Go-syntax representation of a.
-func (a *Auth) GoString() string { return a.String() }
+func (a Auth) GoString() string { return a.String() }
 
 // Format writes the redacted representation for every fmt verb.
-func (a *Auth) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, a.String()) }
+func (a Auth) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, a.String()) }
 
 // LogValue returns a redacted slog value.
-func (a *Auth) LogValue() slog.Value { return slog.StringValue(a.String()) }
+func (a Auth) LogValue() slog.Value { return slog.StringValue(a.String()) }
 
 // MarshalJSON encodes only the redacted client metadata.
-func (a *Auth) MarshalJSON() ([]byte, error) {
-	if a == nil {
+func (a Auth) MarshalJSON() ([]byte, error) {
+	if a.client == nil {
 		return []byte("null"), nil
 	}
 	return json.Marshal(struct {

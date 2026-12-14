@@ -286,6 +286,9 @@ func renderC14NElement(node *XMLNode, ctx *c14nRenderCtx, parentScope *c14nScope
 	out.WriteString(qname)
 
 	for _, ns := range toRender {
+		if out.Len()+len(ns.prefix)+len(ns.uri)+10 > ctx.budget {
+			return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+		}
 		if ns.prefix == "" {
 			out.WriteString(` xmlns="`)
 		} else {
@@ -301,6 +304,9 @@ func renderC14NElement(node *XMLNode, ctx *c14nRenderCtx, parentScope *c14nScope
 	}
 
 	for _, a := range attrs {
+		if out.Len()+len(a.Prefix)+len(a.Local)+len(a.Value)+5 > ctx.budget {
+			return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+		}
 		out.WriteByte(' ')
 		out.WriteString(a.QName())
 		out.WriteString(`="`)
@@ -331,12 +337,18 @@ func renderC14NElement(node *XMLNode, ctx *c14nRenderCtx, parentScope *c14nScope
 				return err
 			}
 		case XMLNodeText:
+			if out.Len()+len(child.Text) > ctx.budget {
+				return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+			}
 			writeC14NText(out, child.Text)
 			if out.Len() > ctx.budget {
 				return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
 			}
 		case XMLNodeComment:
 			if ctx.mode == C14NModeExclusiveWithComments {
+				if out.Len()+len(child.Text)+7 > ctx.budget {
+					return newErrorf(ErrXMLLimitExceeded, "canonical output exceeds %d bytes", ctx.budget)
+				}
 				out.WriteString("<!--")
 				writeC14NComment(out, child.Text)
 				out.WriteString("-->")

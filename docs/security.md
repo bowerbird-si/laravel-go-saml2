@@ -62,9 +62,11 @@ callers, `Client.CrewjamServiceProvider()` configures `*crewjamsaml.ServiceProvi
   `WantMessagesSigned` is `true`, because `crewjam/saml` accepts assertion-only signatures when
   the outer Response is unsigned.
 
-For `WantMessagesSigned`, per-client clock skew, strict XML 1.0 §2.3 whitespace validation on
-`<saml:Conditions>`, and exact `Assertion.ReplayCacheUntil` computation, use `saml2.Client` or
-`laravelsaml2.Auth` directly.
+For `WantMessagesSigned`, strict HTTP-POST-SimpleSign rejection, pre-parse request-body limits,
+per-client clock skew, strict XML 1.0 §2.3 whitespace validation on `<saml:Conditions>`, and exact
+`Assertion.ReplayCacheUntil` computation, use `saml2.Client` or `laravelsaml2.Auth` directly. When
+calling `crewjam/saml`'s HTTP `ParseResponse`, wrap `r.Body` with `http.MaxBytesReader` and reject
+requests carrying a `Signature` form field (POST-SimpleSign).
 
 ## Protocol checks
 

@@ -186,7 +186,7 @@ id = "single-logout-slo"
 upstream = "Slides\\Saml2\\Auth::logout(), Auth::sls(), OneLogin\\Saml2\\LogoutRequest and LogoutResponse HTTP-Redirect signature verification"
 status = "diverged"
 core = true
-reason = "Security hardening per SAML 2.0 Bindings §3.4.5.2: a signed HTTP-Redirect LogoutRequest or LogoutResponse requires a configured SP SLSURL and a matching Destination, raw queries and binding parameters are size-checked before Base64/DEFLATE/signature work, LogoutRequest and LogoutResponse enforce IssueInstant freshness and replay-cache cutoffs (with atomic ReplayCache enforcement when configured), LogoutResponse requires a non-empty expectedInResponseTo, and non-Redirect SLO bindings are rejected with ErrInvalidBinding."
+reason = "Security hardening per SAML 2.0 Bindings §3.4.5.2: a signed HTTP-Redirect LogoutRequest or LogoutResponse requires a configured SP SLSURL and a matching Destination, raw queries and binding parameters are size-checked before Base64/DEFLATE/signature work, LogoutRequest and LogoutResponse enforce IssueInstant freshness, LogoutRequest exposes ReplayCacheUntil and enforces atomic ReplayCache consumption when configured, LogoutResponse requires a non-empty expectedInResponseTo, and non-Redirect SLO bindings are rejected with ErrInvalidBinding."
 tests = [
   "security_test.go::TestSLOBindingsZipBombAndRelayState",
   "fuzz_test.go::FuzzParseAndVerifyRedirectQuery",
