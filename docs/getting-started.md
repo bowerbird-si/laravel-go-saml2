@@ -6,7 +6,7 @@ Install `laravel-go-saml2`, configure `SAML2_*` environment variables, register 
 
 | Package | Framework dependency | Use when |
 | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-saml2/laravelsaml2` | `go.laravel.com` v0.3.0 | Adding SAML 2.0 SSO, SLO, and BookStack-style attribute mapping to a Laravel for Go app. |
+| `github.com/bowerbird-si/laravel-go-saml2/laravelsaml2` | `go.laravel.com` v0.4.0 | Adding SAML 2.0 SSO, SLO, and BookStack-style attribute mapping to a Laravel for Go app. |
 | `github.com/bowerbird-si/laravel-go-saml2` (`saml2`) | none | Embedding pure-Go SAML 2.0, Exclusive C14N, XML-DSig verification, or hardened `crewjam/saml` interop in any Go service. |
 
 Both packages are pure Go (`CGO_ENABLED=0` compatible) with zero OpenSSL, `libxml2`, or `xmlsec1` C libraries.

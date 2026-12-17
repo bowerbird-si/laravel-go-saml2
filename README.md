@@ -99,7 +99,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **HTTPS endpoint validation:** SP and IdP endpoint URLs (including metadata `Location` / `ResponseLocation` parsed by `ParseIDPMetadata`) must be absolute `https://` URLs without userinfo, fragments, or backslashes (plain `http://` is accepted only for loopback hosts or with `AllowInsecureHTTPEndpoints` / `SAML2_ALLOW_INSECURE_HTTP=true`).
 - **Signed Single Logout binding:** a signed HTTP-Redirect `LogoutRequest` or `LogoutResponse` requires a configured `SPConfig.SLSURL` and a matching `Destination` (SAML Bindings §3.4.5.2), raw query and per-parameter size checks run before decoding or signature verification, `IssueInstant` freshness and replay-cache cutoffs are enforced, `LogoutResponse` requires a non-empty `expectedInResponseTo`, and non-Redirect SLO bindings fail with `ErrInvalidBinding`.
 - **Safe `RelayState` validation:** `ValidateRelayState` rejects empty values, control characters, surrounding whitespace, backslashes, protocol-relative URLs (`//`), non-HTTP(S) schemes, userinfo, and origins outside an explicit allowlist, returning the normalized URL; `laravelsaml2.IntendedURL` treats empty or whitespace-only input as an absent optional redirect (`""`, `nil`) and delegates all non-empty values to `ValidateRelayState`.
-- **Laravel for Go adapter:** `./laravelsaml2` integrates with `go.laravel.com v0.3.0` via `laravelsaml2.New()` (`laravel.Package`), registering `Config` (with redacted `Secret` private key and fail-closed partial-config / `SAML2_AUTOLOAD_METADATA` checks), `*saml2.Client`, `*Auth`, and `*Service`. Applications bind their own HTTP routes, dispatch sign-in/sign-out events, and store `InResponseTo` and replay state in their session/cache store rather than shipping Eloquent tenant migrations, Artisan commands, or reading PHP superglobals.
+- **Laravel for Go adapter:** `./laravelsaml2` integrates with `go.laravel.com v0.4.0` via `laravelsaml2.New()` (`laravel.Package`), registering `Config` (with redacted `Secret` private key and fail-closed partial-config / `SAML2_AUTOLOAD_METADATA` checks), `*saml2.Client`, `*Auth`, and `*Service`. Applications bind their own HTTP routes, dispatch sign-in/sign-out events, and store `InResponseTo` and replay state in their session/cache store rather than shipping Eloquent tenant migrations, Artisan commands, or reading PHP superglobals.
 
 ## Installation and configuration
 
@@ -112,7 +112,7 @@ Security design and threat analysis live in [design/threat-model.md](design/thre
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-saml2` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-saml2` | `go.laravel.com` v0.4.0 | v0.4.0 | v0.4.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->

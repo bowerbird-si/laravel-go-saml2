@@ -2,7 +2,7 @@
 # docs/index.md. Keep the claims in step with the README; every example here is checked against it.
 
 tagline = "Pure-Go SAML 2.0 Service Provider, Exclusive C14N, strict XML-DSig verification, and Laravel for Go adapter."
-lead = "Go port of scaler-tech/laravel-saml2 v2.7.2 and onelogin/php-saml v4.6.0 verified against 34 PHP 8.4 fixtures, an XSW 1-8 attack corpus, and 5 native Go fuzz targets. Built in pure Go with strict XML hardening, pinned RSA/ECDSA XML-DSig, hardened crewjam/saml interop, and a Laravel for Go v0.3.0 adapter."
+lead = "Go port of scaler-tech/laravel-saml2 v2.7.2 and onelogin/php-saml v4.6.0 verified against 34 PHP 8.4 fixtures, an XSW 1-8 attack corpus, and 5 native Go fuzz targets. Built in pure Go with strict XML hardening, pinned RSA/ECDSA XML-DSig, hardened crewjam/saml interop, and a Laravel for Go v0.4.0 adapter."
 install = "go get github.com/bowerbird-si/laravel-go-saml2"
 
 [[feature]]
@@ -22,7 +22,7 @@ title = "Metadata, cert rollover, and SLO"
 text = "Imports IdP metadata XML with ParseIDPMetadata, supports multi-certificate IdP rollover (SAML2_IDP_CERTS), generates signed SP metadata XML, and verifies raw HTTP-Redirect Single Logout queries."
 
 [[feature]]
-title = "Laravel for Go v0.3.0 adapter"
+title = "Laravel for Go v0.4.0 adapter"
 text = "Register laravelsaml2.New() in laravel.Options.Packages to load SAML2_* variables, validate fail-closed security policy at boot, and resolve Client, Auth, and Service from context."
 
 [[feature]]
