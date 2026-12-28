@@ -2,7 +2,7 @@
 
 Go port of `scaler-tech/laravel-saml2` v2.7.2 and `onelogin/php-saml` v4.6.0: pure-Go SAML 2.0 Service Provider, Exclusive C14N, strict XML-DSig verification, and Laravel for Go integration.
 
-The root `saml2` package implements single-pass strict XML parsing, Exclusive Canonicalization (`xml-exc-c14n#`), pinned XML-DSig verification (`RSA-SHA256/384/512` and `ECDSA-P256/P384`), HTTP-Redirect and HTTP-POST bindings, IdP/SP metadata, Single Logout, and a hardened `github.com/crewjam/saml` ServiceProvider bridge with zero C dependencies. The `laravelsaml2` subpackage adds `Config`, `Package`, `Auth`, `User`, and `Service` for Laravel for Go `v0.3.0`, verified against 34 PHP 8.4 fixtures, an XSW 1–8 attack corpus, and 5 native Go fuzz targets.
+The root `saml2` package implements single-pass strict XML parsing, Exclusive Canonicalization (`xml-exc-c14n#`), pinned XML-DSig verification (`RSA-SHA256/384/512` and `ECDSA-P256/P384`), HTTP-Redirect and HTTP-POST bindings, IdP/SP metadata, Single Logout, and a hardened `github.com/crewjam/saml` ServiceProvider bridge with zero C dependencies. The `laravelsaml2` subpackage adds `Config`, `Package`, `Auth`, `User`, and `Service` for Laravel for Go `v0.7.0`, verified against 34 PHP 8.4 fixtures, an XSW 1–8 attack corpus, and 5 native Go fuzz targets.
 
 Community package, not affiliated with Laravel.
 

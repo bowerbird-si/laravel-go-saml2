@@ -1,5 +1,5 @@
 // Package laravelsaml2 integrates github.com/bowerbird-si/laravel-go-saml2 with
-// Laravel for Go (go.laravel.com v0.3.0). It provides the Laravel package registration,
+// Laravel for Go (go.laravel.com v0.7.0). It provides the Laravel package registration,
 // environment-backed SAML2_* configuration, Auth/User helpers mirroring
 // scaler-tech/laravel-saml2, and BookStack-style user attribute mapping.
 //
